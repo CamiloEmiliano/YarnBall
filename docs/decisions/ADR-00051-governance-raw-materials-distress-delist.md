@@ -3,9 +3,9 @@
 - **ADR ID**: ADR-00051
 - **Filename**: `ADR-00051-governance-raw-materials-distress-delist.md`
 - **Date**: 2026-11-28 22:57 UTC
-- **Status**: PROPOSED
+- **Status**: ACCEPTED
 - **Target Subsystem**: `ingestion` / `ontology` / `retrieval` / `tests` / `docs`
-- **Linked Commits**: Pending acceptance
+- **Linked Commits**: [`5c3f63c`](../../ingestion/sec/governance_distress.py), [`5c3f63c`](../../ingestion/sec/client.py), [`5c3f63c`](../../ingestion/sec/harvester.py), [`5c3f63c`](../../ingestion/sec/canon.py), [`5c3f63c`](../../ontology/validation.py), [`5c3f63c`](../../tests/ingestion/sec/test_sec_phase2d_governance_distress.py)
 
 ---
 
@@ -73,9 +73,9 @@ Five planned SEC forms and two statutory exhibits remain at `PLANNED` in [`inges
    - `Exhibit 95 - Mine Safety Disclosures` (`applicable_forms=(FORM_10K, FORM_10Q)`, `high_signal_gleaning=False`, `sector_gleaning_only=("Materials", "Energy")`)
    - `Exhibit 96 - Mining Technical Report Summary` (`applicable_forms=(FORM_10K, FORM_20F)`, `high_signal_gleaning=False`, `sector_gleaning_only=("Materials", "Energy")`)
 
-### 4.2 Dedicated Governance, Raw Materials & Distress Module (`ingestion/sec/governance_distress.py`)
+### 4.2 Dedicated Governance, Raw Materials & Distress Module ([`ingestion/sec/governance_distress.py`](../../ingestion/sec/governance_distress.py))
 
-Create `ingestion/sec/governance_distress.py` containing five deterministic, bounded extractors:
+Create [`ingestion/sec/governance_distress.py`](../../ingestion/sec/governance_distress.py) containing five deterministic, bounded extractors:
 
 1. **`DEF 14A` Targeted Governance Slicer (`extract_def14a_governance_sections`)**:
    - Slices proxy statements strictly to **Board / Director Biographies & Other Directorships** (`board_interlocks`) and **Reg S-K Item 404 Related-Party Transactions** (`related_party_transactions`), discarding executive compensation tables (`CD&A`, Summary Compensation Table, CEO Pay Ratio, Say-on-Pay), stock-ownership footnotes, and voting instructions.
@@ -123,7 +123,7 @@ Create `ingestion/sec/governance_distress.py` containing five deterministic, bou
 
 ## 6. Verification Plan
 
-1. **New Phase 2d Unit & Integration Suite** (`tests/ingestion/sec/test_sec_phase2d_governance_distress.py`):
+1. **New Phase 2d Unit & Integration Suite** ([`tests/ingestion/sec/test_sec_phase2d_governance_distress.py`](../../tests/ingestion/sec/test_sec_phase2d_governance_distress.py)):
    - **Canon, Layering & Parity**: Verify all 5 forms (`DEF 14A`, `SD`, `NT 10-K`, `NT 10-Q`, `25`) and 2 exhibits (`Exhibit 95`, `Exhibit 96`) are `ACTIVE`, `get_forms_by_status(SECFormStatus.PLANNED)` is now empty (all planned ingestion forms complete), `get_default_harvest_forms()` is unchanged, `is_termination_eligible_form(...)` is `False` for all 5 forms, and all 6 new provenance keys match `PROVENANCE_CONFIDENCE_MAP`.
    - **`DEF 14A` Layer Firewall**: Verify executive compensation / say-on-pay tables are stripped while board biographies and Item 404 contracts survive, and verify `EdgarWorker.process_governance_distress(..., form_type="DEF 14A")` stamps `sec_graph_layer == "GOVERNANCE_INTERLOCK"` on every chunk and edge (and `knowledge_graph/ablation.py` layered slicing excludes them from `DOMAIN1_OPERATIONAL`).
    - **Raw Materials (`Form SD`, `Exhibit 95`, `Exhibit 96`)**: Verify 3TG mineral/country/smelter rollup summary on `Form SD`, deterministic mine-safety violation & Section 107(a) closure parsing on `Exhibit 95`, and operational clause windowing (`<= 50_000` chars, dropping drill-hole tables) on `Exhibit 96`.
@@ -142,5 +142,5 @@ Create `ingestion/sec/governance_distress.py` containing five deterministic, bou
   - Completes 100% of YarnBall's planned SEC EDGAR ingestion roadmap (`0` remaining `PLANNED` forms/exhibits), unlocking Phase 4's full multi-sector LOFO form-ablation and embedder/reranker benchmark sweep (`F0`–`F6`, `E1`–`E3`).
   - Activates YarnBall's first non-Domain-1 graph partition (`GOVERNANCE_INTERLOCK`) with end-to-end enforcement across chunks, edges, and layered ablation slices.
 - **Negative / Trade-offs**:
-  - Adds one new module (`ingestion/sec/governance_distress.py`, incrementing `ingestion` `.py` count `25` $\rightarrow$ `26` in `00-system-atlas.md`) and 5 new canonical sections (`34` $\rightarrow$ `39`) in [`ingestion/sec/canon.py`](../../ingestion/sec/canon.py).
+  - Adds one new module ([`ingestion/sec/governance_distress.py`](../../ingestion/sec/governance_distress.py), incrementing `ingestion` `.py` count `25` $\rightarrow$ `26` in `00-system-atlas.md`) and 5 new canonical sections (`34` $\rightarrow$ `39`) in [`ingestion/sec/canon.py`](../../ingestion/sec/canon.py).
   - Heuristic table parsing on heterogeneous `Exhibit 95` HTML/text layouts may miss non-standard footnotes (mitigated by preserving cleaned section text alongside structured counts).
