@@ -3,9 +3,9 @@
 - **ADR ID**: ADR-00050
 - **Filename**: `ADR-00050-corporate-actions-spinoffs-ipos-exhibit2.md`
 - **Date**: 2026-11-28 22:25 UTC
-- **Status**: PROPOSED
+- **Status**: ACCEPTED
 - **Target Subsystem**: `ingestion` / `ontology` / `retrieval` / `tests` / `docs`
-- **Linked Commits**: Pending acceptance
+- **Linked Commits**: [`7da1803`](../../ingestion/sec/corporate_actions.py), [`7da1803`](../../ingestion/sec/client.py), [`7da1803`](../../ingestion/sec/harvester.py), [`7da1803`](../../ingestion/sec/canon.py), [`7da1803`](../../ontology/validation.py), [`7da1803`](../../tests/ingestion/sec/test_sec_phase2c_corporate_actions.py)
 
 ---
 
@@ -70,9 +70,9 @@ Ingesting these 8 corporate-action forms and `Exhibit 2` introduces two specific
    - `Tender Offer Terms & Recommendation (SC TO-T/SC 14D-9)` (`applicable_forms=(FORM_SC_TO_T, FORM_SC_14D9)`, `high_signal_gleaning=True`)
    - `Exhibit 2 - Plan of Acquisition, Merger or Divestiture` (`applicable_forms=(FORM_8K, FORM_S4, FORM_F4, FORM_10K, FORM_DEFM14A)`, `high_signal_gleaning=True`)
 
-### 4.2 Dedicated Corporate Actions Module (`ingestion/sec/corporate_actions.py`)
+### 4.2 Dedicated Corporate Actions Module ([`ingestion/sec/corporate_actions.py`](../../ingestion/sec/corporate_actions.py))
 
-Create `ingestion/sec/corporate_actions.py` encapsulating corporate-action classification, `Exhibit 2` pre-fetch filtering and clause windowing, targeted narrative slicing, and non-leaking metadata extraction:
+Create [`ingestion/sec/corporate_actions.py`](../../ingestion/sec/corporate_actions.py) encapsulating corporate-action classification, `Exhibit 2` pre-fetch filtering and clause windowing, targeted narrative slicing, and non-leaking metadata extraction:
 
 1. **Action-Family Classification (`CorporateActionFamily`, `classify_corporate_action_form`)**:
    - Maps canonical forms into four operational families:
@@ -124,7 +124,7 @@ Create `ingestion/sec/corporate_actions.py` encapsulating corporate-action class
 
 ## 6. Verification Plan
 
-1. **New Phase 2c-ii Unit & Integration Suite** (`tests/ingestion/sec/test_sec_phase2c_corporate_actions.py`):
+1. **New Phase 2c-ii Unit & Integration Suite** ([`tests/ingestion/sec/test_sec_phase2c_corporate_actions.py`](../../tests/ingestion/sec/test_sec_phase2c_corporate_actions.py)):
    - **Canon & Ontology Parity**: Verify all 8 corporate-action forms and `Exhibit 2` are `ACTIVE`, `get_default_harvest_forms()` is unchanged, `get_corporate_action_harvest_forms()` returns all 8 canonical codes, `is_termination_eligible_form(...)` is `False` for all 8 forms, EDGAR aliases (`10-12B`, `10-12G`, `S-1/A`, `SC 14D-9/A`) normalize cleanly, and all 7 new provenance keys match `PROVENANCE_CONFIDENCE_MAP`.
    - **`Exhibit 2` Classifier & Clause Windowing**: Verify merger/divestiture/separation plans pass while escrow/voting/lock-up/tax attachments are rejected; verify operational clauses (antitrust divestitures, shared plants, TSAs, outside dates, breakup fees) survive trimming while boilerplate reps & warranties are dropped under `50_000` chars.
    - **Spin-Off (`Form 10`), IPO (`S-1` / `F-1`) & M&A (`S-4` / `F-4` / `DEFM14A` / `SC TO-T` / `SC 14D-9`) Extraction**: Verify section slicing, `Form 10` `Exhibit 99.1` Information Statement + `Exhibit 10` TSA extraction, `S-1` `Exhibit 21` and `F-1` `Exhibit 8` + Rule 306 filtering, non-leaking `CorporateActionMetadata` (`valid_from` via `actionable_session`, `stated_target_close_date` informational only), opt-in staging under `CORPORATE_ACTIONS/{TICKER}/{YEAR}/`, and `EdgarWorker.process_corporate_action` chunk/subsidiary persistence.
@@ -142,5 +142,5 @@ Create `ingestion/sec/corporate_actions.py` encapsulating corporate-action class
   - Closes pre-first-`10-K` IPO blind spots, captures post-spin-off TSA/shared-plant dependencies, and surfaces M&A facility combinations and FTC/DOJ antitrust divestitures before periodic annual reports catch up.
   - Preserves zero-leakage Point-in-Time invariants (`ADR-00033` Invariant #8) and keeps default S&P 500 batch harvesting clean until Phase 4 empirical ablation proves net lift.
 - **Negative / Trade-offs**:
-  - Adds one new module (`ingestion/sec/corporate_actions.py`, incrementing `ingestion` `.py` count `24` $\rightarrow$ `25` in `00-system-atlas.md`) and 5 new canonical sections (`29` $\rightarrow$ `34`) in [`ingestion/sec/canon.py`](../../ingestion/sec/canon.py).
+  - Adds one new module ([`ingestion/sec/corporate_actions.py`](../../ingestion/sec/corporate_actions.py), incrementing `ingestion` `.py` count `24` $\rightarrow$ `25` in `00-system-atlas.md`) and 5 new canonical sections (`29` $\rightarrow$ `34`) in [`ingestion/sec/canon.py`](../../ingestion/sec/canon.py).
   - Regex-based prospectus/proxy section slicing cannot capture every bespoke M&A heading layout (mitigated by graceful fallback to bounded preamble + high-signal paragraph windowing).
