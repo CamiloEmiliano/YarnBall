@@ -27,6 +27,7 @@ from universe import SP500Constituent, SP500UniverseManager
 from .canon import (
     SECFormType,
     SECGraphLayer,
+    get_corporate_action_harvest_forms,
     get_default_harvest_forms,
     get_foreign_harvest_forms,
     is_termination_eligible_form,
@@ -282,6 +283,7 @@ class HistoricalSECHarvester:
         forms: Optional[List[str]] = None,
         *,
         include_exhibit_10: bool = False,
+        include_corporate_actions: bool = False,
     ) -> Dict[str, Any]:
         """Harvest all requested filings for a specific company and fiscal year (strictly honoring `forms`)."""
         requested = forms if forms is not None else list(get_default_harvest_forms())
@@ -470,6 +472,15 @@ class HistoricalSECHarvester:
                 stats["form4_count"] = len(filings_4)
                 stats["filings_saved"].append("Form4_Transactions")
 
+        # 5. Corporate Actions (ADR-00050 — strictly opt-in)
+        if include_corporate_actions:
+            ca_stats = self.harvest_corporate_actions_year(
+                ticker,
+                year,
+                include_exhibit_10=include_exhibit_10,
+            )
+            stats["corporate_actions"] = ca_stats
+
         # Write top-level company year summary
         with open(company_year_dir / "summary.json", "w", encoding="utf-8") as f:
             json.dump(stats, f, indent=2)
@@ -627,6 +638,119 @@ class HistoricalSECHarvester:
                     json.dump(staged_6k, f, indent=2)
                 stats["6k_count"] += 1
                 stats["filings_saved"].append(f"6K_{acc_num}")
+
+        with open(year_dir / "summary.json", "w", encoding="utf-8") as f:
+            json.dump(stats, f, indent=2)
+
+        return stats
+
+    def harvest_corporate_actions_year(
+        self,
+        ticker_or_cik: str,
+        year: int,
+        *,
+        forms: Optional[List[str]] = None,
+        include_exhibit_2: bool = True,
+        include_exhibit_10: bool = False,
+    ) -> Dict[str, Any]:
+        """Opt-in batch harvest for corporate actions, spin-offs, IPOs & M&A (ADR-00050).
+
+        Stages filings cleanly under `{output_dir}/CORPORATE_ACTIONS/{TICKER}/{YEAR}/`
+        without modifying default domestic batch harvesting.
+        """
+        allowed = set(get_corporate_action_harvest_forms())
+        if forms is not None:
+            forms_to_fetch = [normalize_form_type(f) for f in forms if normalize_form_type(f) in allowed]
+        else:
+            forms_to_fetch = list(get_corporate_action_harvest_forms())
+
+        ticker = str(ticker_or_cik).strip().upper()
+        year_dir = self.output_dir / "CORPORATE_ACTIONS" / ticker / str(year)
+        year_dir.mkdir(parents=True, exist_ok=True)
+
+        stats: Dict[str, Any] = {
+            "ticker": ticker,
+            "year": year,
+            "forms_requested": forms_to_fetch,
+            "filings_count": 0,
+            "exhibit_2_count": 0,
+            "exhibit_10_count": 0,
+            "subsidiaries_count": 0,
+            "filings_saved": [],
+        }
+
+        if not forms_to_fetch:
+            with open(year_dir / "summary.json", "w", encoding="utf-8") as f:
+                json.dump(stats, f, indent=2)
+            return stats
+
+        time.sleep(self.rate_limit_delay)
+        filings = self.client.fetch_corporate_action_filings(
+            ticker,
+            forms=forms_to_fetch,
+            year=year,
+            limit=10,
+        )
+
+        for filing in filings:
+            bundle = self.client.extract_corporate_action_bundle(
+                filing,
+                include_exhibit_2=include_exhibit_2,
+                include_exhibit_10=include_exhibit_10,
+                include_subsidiaries=True,
+            )
+            form_code = normalize_form_type(bundle.get("form"), default=SECFormType.FORM_S1.value)
+            form_prefix = re.sub(r"[^A-Z0-9]+", "", form_code.upper()) or "CA"
+            acc_num = bundle.get("accession_number", "UNKNOWN")
+            acc_dir = year_dir / f"{form_prefix}_{acc_num}"
+            acc_dir.mkdir(parents=True, exist_ok=True)
+
+            sections = bundle.get("sections") or {}
+            subs = bundle.get("subsidiaries") or []
+            ex2_plans = bundle.get("exhibit_2_plans") or []
+            ex10_contracts = bundle.get("exhibit_10_contracts") or []
+            ca_meta = bundle.get("metadata") or {}
+
+            meta = {
+                "ticker": ticker,
+                "form": form_code,
+                "year": year,
+                "accession_number": acc_num,
+                "filing_date": bundle.get("filing_date"),
+                "acceptance_datetime": bundle.get("acceptance_datetime"),
+                "report_date": bundle.get("report_date"),
+                "section_keys": sorted(sections.keys()),
+                "subsidiaries_count": len(subs),
+                "exhibit_2_count": len(ex2_plans),
+                "exhibit_10_count": len(ex10_contracts),
+            }
+            with open(acc_dir / "metadata.json", "w", encoding="utf-8") as f:
+                json.dump(meta, f, indent=2)
+            if ca_meta:
+                with open(acc_dir / "corporate_action_metadata.json", "w", encoding="utf-8") as f:
+                    json.dump(ca_meta, f, indent=2)
+            for sec_key, sec_text in sections.items():
+                if sec_text:
+                    with open(acc_dir / f"{sec_key}.txt", "w", encoding="utf-8") as f:
+                        f.write(str(sec_text))
+            if bundle.get("exhibit_99_1"):
+                with open(acc_dir / "exhibit_99_1.txt", "w", encoding="utf-8") as f:
+                    f.write(str(bundle["exhibit_99_1"]))
+            if subs:
+                with open(acc_dir / "subsidiaries.json", "w", encoding="utf-8") as f:
+                    json.dump(subs, f, indent=2)
+            if ex2_plans:
+                with open(acc_dir / "exhibit_2_plans.json", "w", encoding="utf-8") as f:
+                    json.dump(ex2_plans, f, indent=2)
+            if ex10_contracts:
+                with open(acc_dir / "exhibit_10_contracts.json", "w", encoding="utf-8") as f:
+                    json.dump(ex10_contracts, f, indent=2)
+
+            stats["filings_count"] += 1
+            stats["subsidiaries_count"] += len(subs)
+            stats["exhibit_2_count"] += len(ex2_plans)
+            stats["exhibit_10_count"] += len(ex10_contracts)
+            stats["filings_saved"].append(f"{form_prefix}_{acc_num}")
 
         with open(year_dir / "summary.json", "w", encoding="utf-8") as f:
             json.dump(stats, f, indent=2)
@@ -1320,6 +1444,296 @@ class EdgarWorker:
             "status": "completed",
             "form_type": effective_form,
             "accession_number": acc_num,
+            "nodes": len(extracted_nodes),
+            "edges": len(extracted_edges),
+        }
+
+    _CORPORATE_ACTION_SECTION_LABELS: Dict[str, str] = {
+        "spinoff_tsa_overview": "Information Statement - Spin-Off Overview (Form 10)",
+        "business_overview": "Prospectus Business & Supply Chain (S-1/F-1)",
+        "risk_factors": "Item 1A - Risk Factors",
+        "properties_facilities": "Item 2 - Properties",
+        "merger_summary_remedies": "Merger Summary, Facilities & Regulatory Remedies (S-4/F-4/DEFM14A)",
+        "tender_offer_terms": "Tender Offer Terms & Recommendation (SC TO-T/SC 14D-9)",
+    }
+
+    _CORPORATE_ACTION_DEFAULT_SECTION: Dict[str, str] = {
+        SECFormType.FORM_10.value: "Information Statement - Spin-Off Overview (Form 10)",
+        SECFormType.FORM_S1.value: "Prospectus Business & Supply Chain (S-1/F-1)",
+        SECFormType.FORM_F1.value: "Prospectus Business & Supply Chain (S-1/F-1)",
+        SECFormType.FORM_S4.value: "Merger Summary, Facilities & Regulatory Remedies (S-4/F-4/DEFM14A)",
+        SECFormType.FORM_F4.value: "Merger Summary, Facilities & Regulatory Remedies (S-4/F-4/DEFM14A)",
+        SECFormType.FORM_DEFM14A.value: "Merger Summary, Facilities & Regulatory Remedies (S-4/F-4/DEFM14A)",
+        SECFormType.FORM_SC_TO_T.value: "Tender Offer Terms & Recommendation (SC TO-T/SC 14D-9)",
+        SECFormType.FORM_SC_14D9.value: "Tender Offer Terms & Recommendation (SC TO-T/SC 14D-9)",
+    }
+
+    def process_corporate_action(
+        self,
+        ticker_or_cik: str,
+        *,
+        form_type: str,
+        year: Optional[int] = None,
+        gics_sector: Optional[str] = None,
+        include_exhibit_2: bool = True,
+        include_exhibit_10: bool = False,
+    ) -> Dict[str, Any]:
+        """Ingest and persist an opt-in corporate-action SEC filing without setting `valid_to` (ADR-00050)."""
+        canonical_form = normalize_form_type(form_type)
+        allowed_forms = set(get_corporate_action_harvest_forms())
+        if canonical_form not in allowed_forms:
+            raise ValueError(
+                f"process_corporate_action requires form_type in {sorted(allowed_forms)}, got {form_type!r}"
+            )
+
+        filings = self.client.fetch_corporate_action_filings(
+            ticker_or_cik,
+            forms=[canonical_form],
+            year=year,
+            limit=1,
+        )
+        filing = filings[0] if filings else None
+        if not filing:
+            logger.warning(f"No {canonical_form} corporate action filing found for {ticker_or_cik}")
+            return {"status": "not_found", "form_type": canonical_form, "nodes": 0, "edges": 0}
+
+        bundle = self.client.extract_corporate_action_bundle(
+            filing,
+            include_exhibit_2=include_exhibit_2,
+            include_exhibit_10=include_exhibit_10,
+            include_subsidiaries=True,
+        )
+        effective_form = normalize_form_type(bundle.get("form"), default=canonical_form)
+        acc_num = bundle.get("accession_number", "UNKNOWN")
+        filing_date_str = bundle.get("filing_date") or datetime.utcnow().strftime("%Y-%m-%d")
+        acceptance_dt_str = bundle.get("acceptance_datetime")
+        report_date_str = bundle.get("report_date") or filing_date_str
+
+        primary_entity = self.linker.link_entity(
+            ticker=ticker_or_cik,
+            name=getattr(filing, "company", ticker_or_cik),
+        )
+        cik = (
+            (primary_entity.get("cik") if primary_entity else None)
+            or str(getattr(filing, "cik", "") or "")
+        )
+        primary_name = (
+            (primary_entity.get("company_name") if primary_entity else None)
+            or str(getattr(filing, "company", ticker_or_cik) or ticker_or_cik)
+        )
+        ticker = (
+            (primary_entity.get("ticker") if primary_entity else None)
+            or str(ticker_or_cik).strip().upper()
+        )
+        resolved_sector = gics_sector or self._resolve_gics_sector(ticker=ticker, cik=cik)
+
+        sections = bundle.get("sections") or {}
+        subs = bundle.get("subsidiaries") or []
+        ex2_plans = bundle.get("exhibit_2_plans") or []
+        ex10_contracts = bundle.get("exhibit_10_contracts") or []
+
+        items_present = list(sections.keys())
+        if subs:
+            items_present.append("Exhibit 8" if effective_form == SECFormType.FORM_F1.value else "Exhibit 21")
+        if ex2_plans:
+            items_present.append("Exhibit 2")
+        if ex10_contracts:
+            items_present.append("Exhibit 10")
+
+        if self.pg_conn:
+            self._record_filing_queue(
+                accession_number=acc_num,
+                cik=cik,
+                ticker=ticker,
+                form_type=effective_form,
+                filing_date=filing_date_str,
+                report_date=report_date_str,
+                items_present=items_present,
+                status="processing",
+            )
+
+        extracted_nodes: List[str] = []
+        extracted_edges: List[Dict[str, Any]] = []
+
+        # 1. Persist IPO Subsidiary Schedules (S-1 -> Exhibit 21, F-1 -> Exhibit 8)
+        if subs:
+            sub_section = (
+                "Exhibit 8 - Significant Subsidiaries (20-F)"
+                if effective_form == SECFormType.FORM_F1.value
+                else "Exhibit 21 - Subsidiaries"
+            )
+            sub_nodes, sub_edges = self._persist_subsidiaries(
+                parent_cik=cik,
+                parent_name=primary_name,
+                parent_ticker=ticker,
+                subsidiaries=subs,
+                accession_number=acc_num,
+                filing_date=filing_date_str,
+                acceptance_datetime=acceptance_dt_str,
+                form_type=effective_form,
+                section=sub_section,
+            )
+            extracted_nodes.extend(sub_nodes)
+            extracted_edges.extend(sub_edges)
+
+        # 2. Segment and extract narrative sections, Exhibit 2 plans & opt-in Exhibit 10 contracts
+        from ingestion.sec.parser import rank_salient_chunks
+        from ingestion.segmentation.chunker import FilingMetadata, FinancialSectionSegmenter
+        from knowledge_graph.chunk_store import DocumentChunkRecord, store_document_chunks
+        from knowledge_graph.graph_store import GraphExtractionError, merge_chunk_extraction_payloads
+        from retrieval.temporal import actionable_session
+
+        doc_session_date, doc_known_at_utc, _ = actionable_session(
+            acceptance_dt_str,
+            fallback_doc_date=filing_date_str or None,
+        )
+        doc_valid_from_iso = doc_session_date.isoformat() if doc_session_date else None
+        doc_known_at_iso = doc_known_at_utc.isoformat() if doc_known_at_utc else None
+
+        segmenter = FinancialSectionSegmenter(max_tokens=800, overlap_tokens=120)
+        filing_meta = FilingMetadata(
+            cik=cik or "0000000000",
+            ticker=ticker,
+            company_name=primary_name,
+            form_type=effective_form,
+            period=report_date_str,
+            filing_date=filing_date_str,
+            accession_number=acc_num,
+        )
+
+        default_sec_label = self._CORPORATE_ACTION_DEFAULT_SECTION.get(
+            effective_form,
+            "Prospectus Business & Supply Chain (S-1/F-1)",
+        )
+        text_blocks: List[Tuple[str, str, str]] = [
+            (
+                sec_key,
+                self._CORPORATE_ACTION_SECTION_LABELS.get(sec_key, default_sec_label),
+                str(sec_text),
+            )
+            for sec_key, sec_text in sections.items()
+            if sec_text
+        ]
+        for idx, plan in enumerate(ex2_plans, start=1):
+            plan_text = str(plan.get("text") or "")
+            if plan_text:
+                text_blocks.append(
+                    (
+                        f"exhibit_2_{idx}",
+                        "Exhibit 2 - Plan of Acquisition, Merger or Divestiture",
+                        plan_text,
+                    )
+                )
+        for idx, contract in enumerate(ex10_contracts, start=1):
+            contract_text = str(contract.get("text") or "")
+            if contract_text:
+                text_blocks.append(
+                    (
+                        f"exhibit_10_{idx}",
+                        "Exhibit 10 - Material Contract",
+                        contract_text,
+                    )
+                )
+
+        for block_key, section_label, block_text in text_blocks:
+            raw_chunks = segmenter.segment_filing(
+                block_text,
+                filing_meta,
+                default_section_name=section_label,
+            )
+            ranked_chunks = rank_salient_chunks(raw_chunks)
+            chunk_records = [
+                DocumentChunkRecord(
+                    chunk_id=c.chunk_id,
+                    doc_id=acc_num,
+                    source_type="sec_filing",
+                    cik=cik or None,
+                    section=c.section_name,
+                    char_start=c.start_char,
+                    char_end=c.end_char,
+                    text=c.text,
+                    valid_from=doc_valid_from_iso,
+                    known_at=doc_known_at_iso,
+                    form_type=effective_form,
+                )
+                for c in raw_chunks
+            ]
+            if self.pg_conn and chunk_records:
+                try:
+                    store_document_chunks(chunk_records, conn=self.pg_conn)
+                except Exception as exc:
+                    logger.warning(
+                        "Failed storing corporate-action chunks for %s (%s): %s",
+                        acc_num,
+                        section_label,
+                        exc,
+                    )
+
+            per_chunk_payloads: List[Dict[str, Any]] = []
+            for chunk in ranked_chunks:
+                try:
+                    try:
+                        chunk_graph = extract_sec_relationships(
+                            chunk.text,
+                            source_id=f"{acc_num}:{block_key}",
+                            doc_id=acc_num,
+                            cik=cik,
+                            ticker=ticker,
+                            company_name=primary_name,
+                            form_type=effective_form,
+                            filing_date=filing_date_str,
+                            section_name=chunk.section_name,
+                            gics_sector=resolved_sector,
+                        )
+                    except TypeError:
+                        chunk_graph = extract_sec_relationships(chunk.text, source_id=f"{acc_num}:{block_key}")
+                except GraphExtractionError as exc:
+                    logger.warning("Quarantined corporate-action %s chunk %s: %s", section_label, chunk.chunk_id, exc)
+                    continue
+
+                if chunk_graph.get("nodes") or chunk_graph.get("edges"):
+                    for edge in chunk_graph.get("edges", []):
+                        eprops = dict(edge.get("properties") or {})
+                        eprops["evidence_chunk_ids"] = sorted(
+                            {*(eprops.get("evidence_chunk_ids") or []), chunk.chunk_id}
+                        )
+                        eprops["sec_graph_layer"] = SECGraphLayer.DOMAIN1_OPERATIONAL.value
+                        edge["properties"] = eprops
+                    chunk_graph["chunk_id"] = chunk.chunk_id
+                    per_chunk_payloads.append(chunk_graph)
+
+            if not per_chunk_payloads:
+                continue
+
+            graph_data = merge_chunk_extraction_payloads(per_chunk_payloads)
+            n, e = self._persist_sec_graph_data(
+                primary_name=primary_name,
+                primary_ticker=ticker,
+                graph_data=graph_data,
+                accession_number=acc_num,
+                filing_date=filing_date_str,
+                form_type=effective_form,
+                section=section_label,
+                source_text=block_text,
+                acceptance_datetime=acceptance_dt_str,
+                evidence_chunk_ids=[c.chunk_id for c in raw_chunks],
+            )
+            extracted_nodes.extend(n)
+            extracted_edges.extend(e)
+
+        if self.pg_conn:
+            self._update_filing_queue(
+                accession_number=acc_num,
+                status="completed",
+                node_count=len(extracted_nodes),
+                edge_count=len(extracted_edges),
+            )
+
+        return {
+            "status": "completed",
+            "form_type": effective_form,
+            "accession_number": acc_num,
+            "metadata": bundle.get("metadata") or {},
             "nodes": len(extracted_nodes),
             "edges": len(extracted_edges),
         }

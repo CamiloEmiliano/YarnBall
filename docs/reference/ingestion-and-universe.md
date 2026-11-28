@@ -18,6 +18,8 @@ Static AST API reference for `universe/`, `ingestion/`, and `streaming/` (paired
 
 ::: ingestion.sec.foreign
 
+::: ingestion.sec.corporate_actions
+
 ::: ingestion.sec.xbrl
 
 ::: ingestion.sec.disruption_gating

@@ -20,9 +20,15 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .canon import SECFormType, normalize_form_type
+from .canon import SECFormType, get_corporate_action_harvest_forms, normalize_form_type
+from .corporate_actions import (
+    classify_exhibit_2_attachment,
+    extract_corporate_action_metadata,
+    extract_corporate_action_sections,
+    extract_exhibit_2_operational_clauses,
+)
 from .disruption_gating import DEFAULT_MAX_FILING_CHARS
 from .foreign import filter_english_operational_text, sanitize_sec_6k_text
 
@@ -436,8 +442,9 @@ class EdgarClient:
         filing: Any,
         *,
         include_exhibit_10: bool = False,
+        include_exhibit_2: bool = False,
     ) -> Dict[str, Any]:
-        """Extract structured sections from a 10-K or 10-K/A filing using edgartools TenK parser (ADR-00046 / ADR-00048)."""
+        """Extract structured sections from a 10-K or 10-K/A filing using edgartools TenK parser (ADR-00046 / ADR-00048 / ADR-00050)."""
         raw_form = getattr(filing, "form", None)
         canonical_form = (
             normalize_form_type(raw_form, default=SECFormType.FORM_10K.value)
@@ -462,6 +469,8 @@ class EdgarClient:
         if not filing:
             if include_exhibit_10:
                 result["exhibit_10_contracts"] = []
+            if include_exhibit_2:
+                result["exhibit_2_plans"] = []
             return result
 
         try:
@@ -483,11 +492,15 @@ class EdgarClient:
 
             if include_exhibit_10:
                 result["exhibit_10_contracts"] = self.extract_exhibit_10_contracts(filing)
+            if include_exhibit_2:
+                result["exhibit_2_plans"] = self.extract_exhibit_2_plans(filing)
 
         except Exception as e:
             logger.warning(f"Error extracting sections from {canonical_form} filing: {e}")
             if include_exhibit_10 and "exhibit_10_contracts" not in result:
                 result["exhibit_10_contracts"] = []
+            if include_exhibit_2 and "exhibit_2_plans" not in result:
+                result["exhibit_2_plans"] = []
 
         return result
 
@@ -919,6 +932,212 @@ class EdgarClient:
 
         return contracts
 
+    def extract_exhibit_2_plans(
+        self,
+        filing: Any,
+        *,
+        max_plans: int = 3,
+        max_chars: int = DEFAULT_MAX_FILING_CHARS,
+    ) -> List[Dict[str, Any]]:
+        """Pre-filter and clause-window Exhibit 2 merger/divestiture/separation plans (ADR-00050)."""
+        plans: List[Dict[str, Any]] = []
+        if not filing or max_plans <= 0:
+            return plans
+
+        ex2_type_re = re.compile(r"^EX[- \t]?2(?:\.(\d+))?(?![0-9A-Za-z])", re.IGNORECASE)
+        ex2_desc_re = re.compile(r"\bexhibit\s*2(?:\.(\d+))?(?![0-9A-Za-z])", re.IGNORECASE)
+
+        try:
+            attachments = getattr(filing, "attachments", None)
+            if not attachments:
+                return plans
+            for att in attachments:
+                raw_type = getattr(att, "document_type", "")
+                doc_type = raw_type.strip().upper() if isinstance(raw_type, str) else ""
+                raw_desc = getattr(att, "description", "")
+                desc = raw_desc.strip() if isinstance(raw_desc, str) else ""
+                raw_doc = getattr(att, "document", "")
+                doc_name = raw_doc.strip() if isinstance(raw_doc, str) else ""
+
+                category = classify_exhibit_2_attachment(doc_type, desc, doc_name)
+                if category is None:
+                    continue
+
+                raw_text = self._coerce_section_text(att)
+                if not raw_text:
+                    continue
+
+                filtered_text = extract_exhibit_2_operational_clauses(raw_text, max_chars=max_chars)
+                if not filtered_text:
+                    continue
+
+                type_match = ex2_type_re.match(doc_type) if doc_type else None
+                desc_match = ex2_desc_re.search(desc) if desc else None
+                if type_match:
+                    suffix = type_match.group(1)
+                    exhibit_key = f"EX-2.{suffix}" if suffix else "EX-2"
+                elif desc_match:
+                    suffix = desc_match.group(1)
+                    exhibit_key = f"EX-2.{suffix}" if suffix else "EX-2"
+                else:
+                    exhibit_key = "EX-2"
+
+                plans.append(
+                    {
+                        "exhibit_key": exhibit_key,
+                        "description": desc,
+                        "matched_category": category,
+                        "text": filtered_text,
+                        "raw_char_count": len(raw_text),
+                        "filtered_char_count": len(filtered_text),
+                    }
+                )
+                if len(plans) >= max_plans:
+                    break
+        except Exception as e:
+            logger.debug(f"Exhibit 2 extraction error: {e}")
+
+        return plans
+
+    def fetch_corporate_action_filings(
+        self,
+        ticker_or_cik: str,
+        *,
+        forms: Optional[Sequence[str]] = None,
+        year: Optional[int] = None,
+        limit: int = 5,
+    ) -> List[Any]:
+        """Fetch opt-in corporate action filings (Form 10, S-1, F-1, S-4, F-4, DEFM14A, SC TO-T, SC 14D-9)."""
+        company = self.get_company(ticker_or_cik)
+        if not company:
+            return []
+
+        allowed = set(get_corporate_action_harvest_forms())
+        requested = (
+            [normalize_form_type(f) for f in forms]
+            if forms is not None
+            else list(get_corporate_action_harvest_forms())
+        )
+        canonical_forms = [f for f in requested if f in allowed]
+        if not canonical_forms:
+            return []
+
+        edgar_queries: List[str] = []
+        for form_code in canonical_forms:
+            if form_code == SECFormType.FORM_10.value:
+                edgar_queries.extend(["10-12B", "10-12G", "10"])
+            else:
+                edgar_queries.append(form_code)
+
+        collected: List[Any] = []
+        seen_accessions: set[str] = set()
+        for q_form in edgar_queries:
+            try:
+                filings = company.get_filings(form=q_form)
+                if not filings:
+                    continue
+                for filing in filings:
+                    filing_date_str = str(getattr(filing, "filing_date", ""))
+                    if year and str(year) not in filing_date_str:
+                        continue
+                    acc_num = str(
+                        getattr(filing, "accession_number", getattr(filing, "accession_no", ""))
+                    )
+                    if acc_num and acc_num in seen_accessions:
+                        continue
+                    if acc_num:
+                        seen_accessions.add(acc_num)
+                    collected.append(filing)
+                    if len(collected) >= limit:
+                        return collected
+            except Exception as e:
+                logger.debug(f"Error fetching corporate action form {q_form} for '{ticker_or_cik}': {e}")
+        return collected
+
+    def extract_corporate_action_bundle(
+        self,
+        filing: Any,
+        *,
+        include_exhibit_2: bool = True,
+        include_exhibit_10: bool = False,
+        include_subsidiaries: bool = True,
+        max_chars: int = DEFAULT_MAX_FILING_CHARS,
+    ) -> Dict[str, Any]:
+        """Extract sliced narrative, structural metadata, exhibits, and subsidiaries for a corporate-action filing."""
+        raw_form = getattr(filing, "form", None)
+        canonical_form = (
+            normalize_form_type(raw_form, default=SECFormType.FORM_S1.value)
+            if isinstance(raw_form, str)
+            else SECFormType.FORM_S1.value
+        )
+        filing_date_str = str(getattr(filing, "filing_date", ""))
+        acceptance_dt_str = self._extract_acceptance_datetime(filing)
+        result: Dict[str, Any] = {
+            "accession_number": getattr(filing, "accession_number", getattr(filing, "accession_no", "UNKNOWN")),
+            "filing_date": filing_date_str,
+            "acceptance_datetime": acceptance_dt_str,
+            "report_date": str(getattr(filing, "report_date", "")),
+            "form": canonical_form,
+            "sections": {},
+            "metadata": {},
+            "exhibits": {},
+            "subsidiaries": [],
+            "exhibit_2_plans": [],
+            "exhibit_10_contracts": [],
+        }
+        if not filing:
+            return result
+
+        try:
+            raw_text = self._coerce_section_text(filing)
+            exhibits: Dict[str, str] = {}
+            if canonical_form == SECFormType.FORM_10.value:
+                exhibits = self.extract_exhibit_99_attachments(filing, max_chars=max_chars)
+                result["exhibits"] = exhibits
+                if "EX-99.1" in exhibits:
+                    result["exhibit_99_1"] = exhibits["EX-99.1"]
+                elif exhibits:
+                    result["exhibit_99_1"] = next(iter(exhibits.values()))
+
+            combined_for_slicing = raw_text
+            if canonical_form == SECFormType.FORM_10.value and result.get("exhibit_99_1"):
+                combined_for_slicing = (
+                    f"{raw_text}\n\n{result['exhibit_99_1']}".strip()
+                    if raw_text
+                    else str(result["exhibit_99_1"])
+                )
+
+            result["sections"] = extract_corporate_action_sections(
+                combined_for_slicing,
+                canonical_form,
+                max_chars=max_chars,
+            )
+            meta = extract_corporate_action_metadata(
+                combined_for_slicing,
+                canonical_form,
+                filing_date=filing_date_str or None,
+                acceptance_datetime=acceptance_dt_str,
+            )
+            result["metadata"] = meta.to_dict()
+
+            if include_subsidiaries:
+                if canonical_form == SECFormType.FORM_S1.value:
+                    result["subsidiaries"] = self.extract_exhibit_21_subsidiaries(filing)
+                elif canonical_form == SECFormType.FORM_F1.value:
+                    result["subsidiaries"] = self.extract_exhibit_8_subsidiaries(filing)
+
+            if include_exhibit_2:
+                result["exhibit_2_plans"] = self.extract_exhibit_2_plans(filing, max_chars=max_chars)
+            if include_exhibit_10:
+                result["exhibit_10_contracts"] = self.extract_exhibit_10_contracts(
+                    filing,
+                    max_chars=max_chars,
+                )
+        except Exception as e:
+            logger.warning(f"Error extracting corporate action bundle for {canonical_form}: {e}")
+
+        return result
+
     def extract_exhibit_99_attachments(
         self,
         filing: Any,
@@ -986,6 +1205,7 @@ class EdgarClient:
         form_type: str = SECFormType.FORM_8K.value,
         include_exhibits: bool = True,
         include_exhibit_10: bool = False,
+        include_exhibit_2: bool = False,
         max_chars: int = DEFAULT_MAX_FILING_CHARS,
     ) -> List[Dict[str, Any]]:
         """Fetch recent or year-specific Form 8-K / 8-K/A filings with attached Exhibit 99.x press releases."""
@@ -1032,6 +1252,11 @@ class EdgarClient:
                     record["exhibit_99_1"] = next(iter(exhibits.values()))
                 if include_exhibit_10:
                     record["exhibit_10_contracts"] = self.extract_exhibit_10_contracts(
+                        filing,
+                        max_chars=max_chars,
+                    )
+                if include_exhibit_2:
+                    record["exhibit_2_plans"] = self.extract_exhibit_2_plans(
                         filing,
                         max_chars=max_chars,
                     )

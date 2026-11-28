@@ -217,10 +217,17 @@ PROVENANCE_CONFIDENCE_MAP: Dict[str, float] = {
     "SEC_10K_ITEM1": 0.98,           # Form 10-K Item 1 Business
     "SEC_20F": 0.98,                 # Foreign Private Issuer Form 20-F / 20-F/A (ADR-00049)
     "SEC_40F": 0.98,                 # Canadian MJDS Form 40-F annual report (ADR-00049)
+    "SEC_FORM_10": 0.98,             # Form 10 Spin-Off Registration / Information Statement (ADR-00050)
+    "SEC_S1": 0.98,                  # Domestic IPO Form S-1 Registration Statement (ADR-00050)
+    "SEC_F1": 0.98,                  # Foreign IPO Form F-1 Registration Statement (ADR-00050)
     "SEC_EXHIBIT_10": 0.98,          # Operational Exhibit 10 material contracts (ADR-00048)
+    "SEC_EXHIBIT_2": 0.98,           # Exhibit 2 Plan of Acquisition, Merger or Divestiture (ADR-00050)
     "SEC_10Q": 0.95,                 # Form 10-Q Segment & supply disclosure
     "SEC_8K": 0.95,                  # Form 8-K Material Event Disclosure
     "SEC_6K": 0.95,                  # Foreign Private Issuer Form 6-K current report (ADR-00049)
+    "SEC_S4_F4": 0.95,               # Form S-4 / F-4 Merger Registration Statement (ADR-00050)
+    "SEC_DEFM14A": 0.95,             # Definitive Merger Proxy DEFM14A (ADR-00050)
+    "SEC_TENDER_OFFER": 0.95,        # Tender Offer SC TO-T / SC 14D-9 (ADR-00050)
     "MULTI_TEACHER_CONSENSUS": 0.85, # 2-of-3 Frontier LLM Consensus
     "FINANCIAL_NEWS_VERIFIED": 0.75, # News article corroboration
     "NEWS_EXTRACTION": 0.60,         # Single news article extraction

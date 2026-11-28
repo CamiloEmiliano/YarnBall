@@ -23,6 +23,7 @@ from ingestion.sec.canon import (
     SECFormType,
     SECGraphLayer,
     SECIngestionMode,
+    get_corporate_action_harvest_forms,
     get_default_harvest_forms,
     get_foreign_harvest_forms,
     get_forms_by_layer,
@@ -77,7 +78,7 @@ def test_sec_form_canon_complete_bijection_and_bounds() -> None:
     assert set(SEC_FORM_CANON.keys()) == set(SECFormType)
     assert len(SEC_FORM_CANON) == 33
     assert len(SEC_EXHIBIT_CANON) == 9
-    assert len(SEC_SECTION_CANON) == 29
+    assert len(SEC_SECTION_CANON) == 34
 
     for ft, spec in SEC_FORM_CANON.items():
         assert spec.form_type is ft
@@ -91,11 +92,24 @@ def test_sec_form_canon_complete_bijection_and_bounds() -> None:
 
     assert SECFormType.FORM_13F_HR in get_forms_by_status(SECFormStatus.OPTIONAL_ABLATION)
     assert SECFormType.FORM_424B2 in get_forms_by_layer(SECGraphLayer.FINANCING_OFFERING)
-    assert SECFormType.FORM_10 in get_forms_by_status(SECFormStatus.PLANNED)
+    assert SECFormType.FORM_DEF14A in get_forms_by_status(SECFormStatus.PLANNED)
+    assert SECFormType.FORM_10 in get_forms_by_status(SECFormStatus.ACTIVE)
+    assert SECFormType.FORM_S1 in get_forms_by_status(SECFormStatus.ACTIVE)
+    assert SECFormType.FORM_DEFM14A in get_forms_by_status(SECFormStatus.ACTIVE)
     assert SECFormType.FORM_20F in get_forms_by_status(SECFormStatus.ACTIVE)
     assert SECFormType.FORM_40F in get_forms_by_status(SECFormStatus.ACTIVE)
     assert SECFormType.FORM_6K in get_forms_by_status(SECFormStatus.ACTIVE)
     assert get_foreign_harvest_forms() == ("20-F", "20-F/A", "40-F", "6-K")
+    assert get_corporate_action_harvest_forms() == (
+        "10",
+        "S-1",
+        "F-1",
+        "S-4",
+        "F-4",
+        "DEFM14A",
+        "SC TO-T",
+        "SC 14D-9",
+    )
 
 
 def test_sec_8k_items_exhaustive_descriptions_and_tier_bijection() -> None:
@@ -125,7 +139,26 @@ def test_termination_eligibility_strict_adr00033() -> None:
     for allowed in ("8-K", "8-K/A", "8k", "8k/a", "Form 8-K", "SEC Form 8-K/A"):
         assert is_termination_eligible_form(allowed) is True, f"Expected {allowed!r} to allow termination"
 
-    for disallowed in ("10-K", "10-K/A", "10-Q", "4", "20-F", "6-K", "13F-HR", "424B2", "", None):
+    for disallowed in (
+        "10-K",
+        "10-K/A",
+        "10-Q",
+        "4",
+        "20-F",
+        "6-K",
+        "10",
+        "S-1",
+        "F-1",
+        "S-4",
+        "F-4",
+        "DEFM14A",
+        "SC TO-T",
+        "SC 14D-9",
+        "13F-HR",
+        "424B2",
+        "",
+        None,
+    ):
         assert is_termination_eligible_form(disallowed) is False, f"Expected {disallowed!r} to block termination"
 
 
@@ -142,6 +175,7 @@ def test_default_harvest_forms_domain1_active_only() -> None:
     assert SEC_EXHIBIT_CANON["Exhibit 10"].status == SECFormStatus.ACTIVE
     assert SEC_EXHIBIT_CANON["Exhibit 101 / XBRL"].status == SECFormStatus.ACTIVE
     assert SEC_EXHIBIT_CANON["Exhibit 8"].status == SECFormStatus.ACTIVE
+    assert SEC_EXHIBIT_CANON["Exhibit 2"].status == SECFormStatus.ACTIVE
     assert "Exhibit 99.1" in SEC_FORM_CANON[SECFormType.FORM_8K].tracked_exhibits
     assert "Exhibit 99.1" in SEC_FORM_CANON[SECFormType.FORM_8KA].tracked_exhibits
 
@@ -163,6 +197,13 @@ def test_ontology_provenance_confidence_parity_without_cycle() -> None:
         "SEC_40F",
         "SEC_6K",
         "SEC_EXHIBIT_8",
+        "SEC_FORM_10",
+        "SEC_S1",
+        "SEC_F1",
+        "SEC_S4_F4",
+        "SEC_DEFM14A",
+        "SEC_TENDER_OFFER",
+        "SEC_EXHIBIT_2",
     }
     for key, conf in sec_map.items():
         assert key in PROVENANCE_CONFIDENCE_MAP

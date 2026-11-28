@@ -257,11 +257,11 @@ SEC_FORM_CANON: Dict[SECFormType, SECFormSpec] = {
         category=SECFormCategory.CORPORATE_ACTION_MA_SPINOFF,
         graph_layer=SECGraphLayer.DOMAIN1_OPERATIONAL,
         ingestion_mode=SECIngestionMode.TEXT_LLM_EXTRACTION,
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         default_batch_harvest=False,
         allow_contract_termination=False,
         tracked_exhibits=("Exhibit 99.1", "Exhibit 10"),
-        provenance_key=None,
+        provenance_key="SEC_FORM_10",
         base_confidence=0.98,
         roadmap_phase="Phase 2c",
         sector_scope="Industrials, Health Care, Staples, Materials, Energy",
@@ -272,11 +272,11 @@ SEC_FORM_CANON: Dict[SECFormType, SECFormSpec] = {
         category=SECFormCategory.CORPORATE_ACTION_MA_SPINOFF,
         graph_layer=SECGraphLayer.DOMAIN1_OPERATIONAL,
         ingestion_mode=SECIngestionMode.TEXT_LLM_EXTRACTION,
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         default_batch_harvest=False,
         allow_contract_termination=False,
         tracked_exhibits=("Exhibit 21", "Exhibit 10"),
-        provenance_key=None,
+        provenance_key="SEC_S1",
         base_confidence=0.98,
         roadmap_phase="Phase 2c",
         sector_scope="All 11 S&P 500 GICS sectors",
@@ -287,11 +287,11 @@ SEC_FORM_CANON: Dict[SECFormType, SECFormSpec] = {
         category=SECFormCategory.CORPORATE_ACTION_MA_SPINOFF,
         graph_layer=SECGraphLayer.DOMAIN1_OPERATIONAL,
         ingestion_mode=SECIngestionMode.TEXT_LLM_EXTRACTION,
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         default_batch_harvest=False,
         allow_contract_termination=False,
         tracked_exhibits=("Exhibit 8",),
-        provenance_key=None,
+        provenance_key="SEC_F1",
         base_confidence=0.98,
         roadmap_phase="Phase 2c",
         sector_scope="Non-U.S. newly listed suppliers",
@@ -302,11 +302,11 @@ SEC_FORM_CANON: Dict[SECFormType, SECFormSpec] = {
         category=SECFormCategory.CORPORATE_ACTION_MA_SPINOFF,
         graph_layer=SECGraphLayer.DOMAIN1_OPERATIONAL,
         ingestion_mode=SECIngestionMode.TEXT_LLM_EXTRACTION,
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         default_batch_harvest=False,
         allow_contract_termination=False,
         tracked_exhibits=("Exhibit 2",),
-        provenance_key=None,
+        provenance_key="SEC_S4_F4",
         base_confidence=0.95,
         roadmap_phase="Phase 2c",
         sector_scope="Energy, Health Care, Financials, Industrials, Consumer",
@@ -317,11 +317,11 @@ SEC_FORM_CANON: Dict[SECFormType, SECFormSpec] = {
         category=SECFormCategory.CORPORATE_ACTION_MA_SPINOFF,
         graph_layer=SECGraphLayer.DOMAIN1_OPERATIONAL,
         ingestion_mode=SECIngestionMode.TEXT_LLM_EXTRACTION,
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         default_batch_harvest=False,
         allow_contract_termination=False,
         tracked_exhibits=("Exhibit 2",),
-        provenance_key=None,
+        provenance_key="SEC_S4_F4",
         base_confidence=0.95,
         roadmap_phase="Phase 2c",
         sector_scope="Cross-border M&A counterparties",
@@ -332,11 +332,11 @@ SEC_FORM_CANON: Dict[SECFormType, SECFormSpec] = {
         category=SECFormCategory.CORPORATE_ACTION_MA_SPINOFF,
         graph_layer=SECGraphLayer.DOMAIN1_OPERATIONAL,
         ingestion_mode=SECIngestionMode.TEXT_LLM_EXTRACTION,
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         default_batch_harvest=False,
         allow_contract_termination=False,
         tracked_exhibits=(),
-        provenance_key=None,
+        provenance_key="SEC_DEFM14A",
         base_confidence=0.95,
         roadmap_phase="Phase 2c",
         sector_scope="All 11 S&P 500 GICS sectors",
@@ -347,11 +347,11 @@ SEC_FORM_CANON: Dict[SECFormType, SECFormSpec] = {
         category=SECFormCategory.CORPORATE_ACTION_MA_SPINOFF,
         graph_layer=SECGraphLayer.DOMAIN1_OPERATIONAL,
         ingestion_mode=SECIngestionMode.TEXT_LLM_EXTRACTION,
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         default_batch_harvest=False,
         allow_contract_termination=False,
         tracked_exhibits=(),
-        provenance_key=None,
+        provenance_key="SEC_TENDER_OFFER",
         base_confidence=0.95,
         roadmap_phase="Phase 2c",
         sector_scope="Health Care/Biotech, Industrials, IT",
@@ -362,11 +362,11 @@ SEC_FORM_CANON: Dict[SECFormType, SECFormSpec] = {
         category=SECFormCategory.CORPORATE_ACTION_MA_SPINOFF,
         graph_layer=SECGraphLayer.DOMAIN1_OPERATIONAL,
         ingestion_mode=SECIngestionMode.TEXT_LLM_EXTRACTION,
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         default_batch_harvest=False,
         allow_contract_termination=False,
         tracked_exhibits=(),
-        provenance_key=None,
+        provenance_key="SEC_TENDER_OFFER",
         base_confidence=0.95,
         roadmap_phase="Phase 2c",
         sector_scope="Health Care/Biotech, Industrials, IT",
@@ -738,10 +738,16 @@ SEC_EXHIBIT_CANON: Dict[str, SECExhibitSpec] = {
     ),
     "Exhibit 2": SECExhibitSpec(
         exhibit_key="Exhibit 2",
-        status=SECFormStatus.PLANNED,
-        applicable_forms=(SECFormType.FORM_8K, SECFormType.FORM_S4, SECFormType.FORM_F4, SECFormType.FORM_10K),
+        status=SECFormStatus.ACTIVE,
+        applicable_forms=(
+            SECFormType.FORM_8K,
+            SECFormType.FORM_S4,
+            SECFormType.FORM_F4,
+            SECFormType.FORM_10K,
+            SECFormType.FORM_DEFM14A,
+        ),
         ingestion_mode=SECIngestionMode.TEXT_LLM_EXTRACTION,
-        provenance_key=None,
+        provenance_key="SEC_EXHIBIT_2",
         base_confidence=0.98,
         roadmap_phase="Phase 2c",
         description="Plan of acquisition, reorganization, merger, divestiture, or succession.",
@@ -923,7 +929,7 @@ SEC_8K_PRIORITY_TIERS: Tuple[Tuple[int, Tuple[str, ...]], ...] = (
 
 
 # ==============================================================================
-# 4. UNIFIED STATUTORY SECTION & PASS-2 GLEANING CANON (29 SECTIONS)
+# 4. UNIFIED STATUTORY SECTION & PASS-2 GLEANING CANON (34 SECTIONS)
 # ==============================================================================
 
 _PERIODIC_FORMS: Tuple[SECFormType, ...] = (
@@ -1216,6 +1222,75 @@ SEC_SECTION_CANON: Tuple[SECSectionSpec, ...] = (
         high_signal_gleaning=True,
         gleaning_match_pattern=re.compile(r"\bannual\s+information\s+form\b|\b40-f\b", re.IGNORECASE),
     ),
+    # Corporate Actions, Spin-Offs, IPOs, M&A & Exhibit 2 Plans (ADR-00050)
+    SECSectionSpec(
+        canonical_name="Information Statement - Spin-Off Overview (Form 10)",
+        header_pattern=re.compile(
+            r"(?:\n|^)\s*(?:INFORMATION\s+STATEMENT\b|THE\s+SEPARATION\s+AND\s+DISTRIBUTION\b|TRANSITION\s+SERVICES\s+AGREEMENT\b)",
+            re.IGNORECASE,
+        ),
+        applicable_forms=(SECFormType.FORM_10,),
+        high_signal_gleaning=True,
+        gleaning_match_pattern=re.compile(
+            r"\binformation\s+statement\b|\bspin[-\s]?off\b|\bseparation\s+and\s+distribution\b",
+            re.IGNORECASE,
+        ),
+    ),
+    SECSectionSpec(
+        canonical_name="Prospectus Business & Supply Chain (S-1/F-1)",
+        header_pattern=re.compile(
+            r"(?:\n|^)\s*(?:PROSPECTUS\s+SUMMARY\b|OUR\s+BUSINESS\b|INDUSTRY\s+AND\s+SUPPLIERS\b)",
+            re.IGNORECASE,
+        ),
+        applicable_forms=(SECFormType.FORM_S1, SECFormType.FORM_F1),
+        high_signal_gleaning=True,
+        gleaning_match_pattern=re.compile(
+            r"\bprospectus\s+business\b|\bs-1\b|\bf-1\b|\bprospectus\s+summary\b",
+            re.IGNORECASE,
+        ),
+    ),
+    SECSectionSpec(
+        canonical_name="Merger Summary, Facilities & Regulatory Remedies (S-4/F-4/DEFM14A)",
+        header_pattern=re.compile(
+            r"(?:\n|^)\s*(?:SUMMARY\s+OF\s+THE\s+MERGER\b|REGULATORY\s+APPROVALS\b|THE\s+MERGER\s+AGREEMENT\b|ANTITRUST\s+MATTERS\b)",
+            re.IGNORECASE,
+        ),
+        applicable_forms=(SECFormType.FORM_S4, SECFormType.FORM_F4, SECFormType.FORM_DEFM14A),
+        high_signal_gleaning=True,
+        gleaning_match_pattern=re.compile(
+            r"\bmerger\s+summary\b|\bregulatory\s+remedies\b|\bantitrust\b|\bdefm14a\b",
+            re.IGNORECASE,
+        ),
+    ),
+    SECSectionSpec(
+        canonical_name="Tender Offer Terms & Recommendation (SC TO-T/SC 14D-9)",
+        header_pattern=re.compile(
+            r"(?:\n|^)\s*(?:THE\s+TENDER\s+OFFER\b|SOLICITATION\s+OR\s+RECOMMENDATION\b|REASONS\s+FOR\s+THE\s+RECOMMENDATION\b)",
+            re.IGNORECASE,
+        ),
+        applicable_forms=(SECFormType.FORM_SC_TO_T, SECFormType.FORM_SC_14D9),
+        high_signal_gleaning=True,
+        gleaning_match_pattern=re.compile(
+            r"\btender\s+offer\b|\bsolicitation\s+or\s+recommendation\b|\bsc\s*14d-?9\b|\bsc\s*to-?t\b",
+            re.IGNORECASE,
+        ),
+    ),
+    SECSectionSpec(
+        canonical_name="Exhibit 2 - Plan of Acquisition, Merger or Divestiture",
+        header_pattern=re.compile(
+            r"(?:\n|^)\s*(?:EXHIBIT\s+2(?:\.\d+)?\b[.\s–—\-]+(?:AGREEMENT\s+AND\s+)?PLAN\s+OF\s+(?:ACQUISITION|MERGER|REORGANIZATION|SEPARATION|DIVESTITURE)\b)",
+            re.IGNORECASE,
+        ),
+        applicable_forms=(
+            SECFormType.FORM_8K,
+            SECFormType.FORM_S4,
+            SECFormType.FORM_F4,
+            SECFormType.FORM_10K,
+            SECFormType.FORM_DEFM14A,
+        ),
+        high_signal_gleaning=True,
+        gleaning_match_pattern=re.compile(r"\bexhibit\s*2(?:\.\d+)?\b", re.IGNORECASE),
+    ),
 )
 
 _ITEM_1B_EXCLUSION_RE = re.compile(r"\bitem\s*1b\b", re.IGNORECASE)
@@ -1233,7 +1308,18 @@ _FORM_ALIASES: Dict[str, str] = {
     "6K": SECFormType.FORM_6K.value,
     "FORM4": SECFormType.FORM_4.value,
     "10-12B": SECFormType.FORM_10.value,
+    "10-12B/A": SECFormType.FORM_10.value,
     "10-12G": SECFormType.FORM_10.value,
+    "10-12G/A": SECFormType.FORM_10.value,
+    "S-1/A": SECFormType.FORM_S1.value,
+    "F-1/A": SECFormType.FORM_F1.value,
+    "S-4/A": SECFormType.FORM_S4.value,
+    "F-4/A": SECFormType.FORM_F4.value,
+    "SC TO-T/A": SECFormType.FORM_SC_TO_T.value,
+    "SCTO-T": SECFormType.FORM_SC_TO_T.value,
+    "SC 14D9": SECFormType.FORM_SC_14D9.value,
+    "SC 14D-9/A": SECFormType.FORM_SC_14D9.value,
+    "SC14D9": SECFormType.FORM_SC_14D9.value,
     "DEF14A": SECFormType.FORM_DEF14A.value,
     "SC13D": SECFormType.FORM_SC_13D.value,
     "SC13G": SECFormType.FORM_SC_13G.value,
@@ -1287,6 +1373,16 @@ def get_foreign_harvest_forms() -> Tuple[str, ...]:
         spec.form_type.value
         for spec in SEC_FORM_CANON.values()
         if spec.status == SECFormStatus.ACTIVE and spec.category == SECFormCategory.FOREIGN_COUNTERPARTY
+    )
+
+
+def get_corporate_action_harvest_forms() -> Tuple[str, ...]:
+    """Return canonical ACTIVE form codes for opt-in corporate actions, spin-offs, IPOs & M&A (ADR-00050)."""
+    return tuple(
+        spec.form_type.value
+        for spec in SEC_FORM_CANON.values()
+        if spec.status == SECFormStatus.ACTIVE
+        and spec.category == SECFormCategory.CORPORATE_ACTION_MA_SPINOFF
     )
 
 
@@ -1378,6 +1474,7 @@ __all__ = [
     "get_form_spec",
     "get_default_harvest_forms",
     "get_foreign_harvest_forms",
+    "get_corporate_action_harvest_forms",
     "get_forms_by_status",
     "get_forms_by_layer",
     "is_termination_eligible_form",
