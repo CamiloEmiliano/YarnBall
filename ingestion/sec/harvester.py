@@ -30,6 +30,8 @@ from .canon import (
     get_corporate_action_harvest_forms,
     get_default_harvest_forms,
     get_foreign_harvest_forms,
+    get_form_spec,
+    get_governance_distress_harvest_forms,
     is_termination_eligible_form,
     normalize_form_type,
 )
@@ -284,6 +286,7 @@ class HistoricalSECHarvester:
         *,
         include_exhibit_10: bool = False,
         include_corporate_actions: bool = False,
+        include_governance_distress: bool = False,
     ) -> Dict[str, Any]:
         """Harvest all requested filings for a specific company and fiscal year (strictly honoring `forms`)."""
         requested = forms if forms is not None else list(get_default_harvest_forms())
@@ -480,6 +483,11 @@ class HistoricalSECHarvester:
                 include_exhibit_10=include_exhibit_10,
             )
             stats["corporate_actions"] = ca_stats
+
+        # 6. Governance Interlocks, Raw Materials & Distress (ADR-00051 — strictly opt-in)
+        if include_governance_distress:
+            gd_stats = self.harvest_governance_distress_year(ticker, year)
+            stats["governance_distress"] = gd_stats
 
         # Write top-level company year summary
         with open(company_year_dir / "summary.json", "w", encoding="utf-8") as f:
@@ -750,6 +758,89 @@ class HistoricalSECHarvester:
             stats["subsidiaries_count"] += len(subs)
             stats["exhibit_2_count"] += len(ex2_plans)
             stats["exhibit_10_count"] += len(ex10_contracts)
+            stats["filings_saved"].append(f"{form_prefix}_{acc_num}")
+
+        with open(year_dir / "summary.json", "w", encoding="utf-8") as f:
+            json.dump(stats, f, indent=2)
+
+        return stats
+
+    def harvest_governance_distress_year(
+        self,
+        ticker_or_cik: str,
+        year: int,
+        *,
+        forms: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Opt-in batch harvest for Phase 2d forms (DEF 14A, SD, NT 10-K/Q, Form 25) (ADR-00051).
+
+        Stages filings cleanly under `{output_dir}/GOVERNANCE_DISTRESS/{TICKER}/{YEAR}/`
+        without modifying default domestic batch harvesting.
+        """
+        allowed = set(get_governance_distress_harvest_forms())
+        if forms is not None:
+            forms_to_fetch = [normalize_form_type(f) for f in forms if normalize_form_type(f) in allowed]
+        else:
+            forms_to_fetch = list(get_governance_distress_harvest_forms())
+
+        ticker = str(ticker_or_cik).strip().upper()
+        year_dir = self.output_dir / "GOVERNANCE_DISTRESS" / ticker / str(year)
+        year_dir.mkdir(parents=True, exist_ok=True)
+
+        stats: Dict[str, Any] = {
+            "ticker": ticker,
+            "year": year,
+            "forms_requested": forms_to_fetch,
+            "filings_count": 0,
+            "filings_saved": [],
+        }
+
+        if not forms_to_fetch:
+            with open(year_dir / "summary.json", "w", encoding="utf-8") as f:
+                json.dump(stats, f, indent=2)
+            return stats
+
+        time.sleep(self.rate_limit_delay)
+        filings = self.client.fetch_governance_distress_filings(
+            ticker,
+            forms=forms_to_fetch,
+            year=year,
+            limit=10,
+        )
+
+        for filing in filings:
+            bundle = self.client.extract_governance_distress_bundle(filing)
+            form_code = normalize_form_type(bundle.get("form"), default=SECFormType.FORM_DEF14A.value)
+            form_prefix = re.sub(r"[^A-Z0-9]+", "", form_code.upper()) or "GD"
+            acc_num = bundle.get("accession_number", "UNKNOWN")
+            acc_dir = year_dir / f"{form_prefix}_{acc_num}"
+            acc_dir.mkdir(parents=True, exist_ok=True)
+
+            sections = bundle.get("sections") or {}
+            structured_rec = bundle.get("structured_record") or {}
+            meta = {
+                "ticker": ticker,
+                "form": form_code,
+                "sec_graph_layer": bundle.get("sec_graph_layer"),
+                "year": year,
+                "accession_number": acc_num,
+                "filing_date": bundle.get("filing_date"),
+                "acceptance_datetime": bundle.get("acceptance_datetime"),
+                "report_date": bundle.get("report_date"),
+                "section_keys": sorted(sections.keys()),
+                "has_structured_record": bool(structured_rec),
+            }
+            with open(acc_dir / "metadata.json", "w", encoding="utf-8") as f:
+                json.dump(meta, f, indent=2)
+            if structured_rec:
+                with open(acc_dir / "structured_record.json", "w", encoding="utf-8") as f:
+                    json.dump(structured_rec, f, indent=2)
+            for sec_key, sec_text in sections.items():
+                if sec_text:
+                    with open(acc_dir / f"{sec_key}.txt", "w", encoding="utf-8") as f:
+                        f.write(str(sec_text))
+
+            stats["filings_count"] += 1
             stats["filings_saved"].append(f"{form_prefix}_{acc_num}")
 
         with open(year_dir / "summary.json", "w", encoding="utf-8") as f:
@@ -1734,6 +1825,232 @@ class EdgarWorker:
             "form_type": effective_form,
             "accession_number": acc_num,
             "metadata": bundle.get("metadata") or {},
+            "nodes": len(extracted_nodes),
+            "edges": len(extracted_edges),
+        }
+
+    _GOVERNANCE_DISTRESS_SECTION_LABELS: Dict[str, str] = {
+        "board_interlocks": "Governance - Board Interlocks & Item 404 Related-Party (DEF 14A)",
+        "related_party_transactions": "Governance - Board Interlocks & Item 404 Related-Party (DEF 14A)",
+        "conflict_minerals_summary": "Conflict Minerals & 3TG Smelter Disclosure (Form SD)",
+        "late_filing_narrative": "Late Filing Narrative Explanation (NT 10-K/NT 10-Q)",
+    }
+
+    def process_governance_distress(
+        self,
+        ticker_or_cik: str,
+        *,
+        form_type: str,
+        year: Optional[int] = None,
+        gics_sector: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Ingest and persist an opt-in Phase 2d filing respecting canonical `sec_graph_layer` (ADR-00051)."""
+        canonical_form = normalize_form_type(form_type)
+        allowed_forms = set(get_governance_distress_harvest_forms())
+        if canonical_form not in allowed_forms:
+            raise ValueError(
+                f"process_governance_distress requires form_type in {sorted(allowed_forms)}, got {form_type!r}"
+            )
+
+        filings = self.client.fetch_governance_distress_filings(
+            ticker_or_cik,
+            forms=[canonical_form],
+            year=year,
+            limit=1,
+        )
+        filing = filings[0] if filings else None
+        if not filing:
+            logger.warning(f"No {canonical_form} Phase 2d filing found for {ticker_or_cik}")
+            return {"status": "not_found", "form_type": canonical_form, "nodes": 0, "edges": 0}
+
+        bundle = self.client.extract_governance_distress_bundle(filing)
+        effective_form = normalize_form_type(bundle.get("form"), default=canonical_form)
+        spec = get_form_spec(effective_form)
+        target_layer = (
+            spec.graph_layer.value
+            if spec is not None
+            else str(bundle.get("sec_graph_layer") or SECGraphLayer.DOMAIN1_OPERATIONAL.value)
+        )
+
+        acc_num = bundle.get("accession_number", "UNKNOWN")
+        filing_date_str = bundle.get("filing_date") or datetime.utcnow().strftime("%Y-%m-%d")
+        acceptance_dt_str = bundle.get("acceptance_datetime")
+        report_date_str = bundle.get("report_date") or filing_date_str
+
+        primary_entity = self.linker.link_entity(
+            ticker=ticker_or_cik,
+            name=getattr(filing, "company", ticker_or_cik),
+        )
+        cik = (
+            (primary_entity.get("cik") if primary_entity else None)
+            or str(getattr(filing, "cik", "") or "")
+        )
+        primary_name = (
+            (primary_entity.get("company_name") if primary_entity else None)
+            or str(getattr(filing, "company", ticker_or_cik) or ticker_or_cik)
+        )
+        ticker = (
+            (primary_entity.get("ticker") if primary_entity else None)
+            or str(ticker_or_cik).strip().upper()
+        )
+        resolved_sector = gics_sector or self._resolve_gics_sector(ticker=ticker, cik=cik)
+
+        sections = bundle.get("sections") or {}
+        structured_rec = bundle.get("structured_record") or {}
+        items_present = list(sections.keys()) or ([effective_form] if structured_rec else [])
+
+        if self.pg_conn:
+            self._record_filing_queue(
+                accession_number=acc_num,
+                cik=cik,
+                ticker=ticker,
+                form_type=effective_form,
+                filing_date=filing_date_str,
+                report_date=report_date_str,
+                items_present=items_present,
+                status="processing",
+            )
+
+        extracted_nodes: List[str] = []
+        extracted_edges: List[Dict[str, Any]] = []
+        persisted_chunks: List[Dict[str, Any]] = []
+
+        if sections:
+            from ingestion.sec.parser import rank_salient_chunks
+            from ingestion.segmentation.chunker import FilingMetadata, FinancialSectionSegmenter
+            from knowledge_graph.chunk_store import DocumentChunkRecord, store_document_chunks
+            from knowledge_graph.graph_store import GraphExtractionError, merge_chunk_extraction_payloads
+            from retrieval.temporal import actionable_session
+
+            doc_session_date, doc_known_at_utc, _ = actionable_session(
+                acceptance_dt_str,
+                fallback_doc_date=filing_date_str or None,
+            )
+            doc_valid_from_iso = doc_session_date.isoformat() if doc_session_date else None
+            doc_known_at_iso = doc_known_at_utc.isoformat() if doc_known_at_utc else None
+
+            segmenter = FinancialSectionSegmenter(max_tokens=800, overlap_tokens=120)
+            filing_meta = FilingMetadata(
+                cik=cik or "0000000000",
+                ticker=ticker,
+                company_name=primary_name,
+                form_type=effective_form,
+                period=report_date_str,
+                filing_date=filing_date_str,
+                accession_number=acc_num,
+            )
+
+            for sec_key, sec_text in sections.items():
+                if not sec_text:
+                    continue
+                section_label = self._GOVERNANCE_DISTRESS_SECTION_LABELS.get(sec_key, sec_key)
+                raw_chunks = segmenter.segment_filing(
+                    str(sec_text),
+                    filing_meta,
+                    default_section_name=section_label,
+                )
+                ranked_chunks = rank_salient_chunks(raw_chunks)
+                chunk_records = [
+                    DocumentChunkRecord(
+                        chunk_id=c.chunk_id,
+                        doc_id=acc_num,
+                        source_type="sec_filing",
+                        cik=cik or None,
+                        section=c.section_name,
+                        char_start=c.start_char,
+                        char_end=c.end_char,
+                        text=c.text,
+                        valid_from=doc_valid_from_iso,
+                        known_at=doc_known_at_iso,
+                        form_type=effective_form,
+                        sec_graph_layer=target_layer,
+                    )
+                    for c in raw_chunks
+                ]
+                persisted_chunks.extend(rec.to_dict() for rec in chunk_records)
+                if self.pg_conn and chunk_records:
+                    try:
+                        store_document_chunks(chunk_records, conn=self.pg_conn)
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed storing Phase 2d chunks for %s (%s): %s",
+                            acc_num,
+                            section_label,
+                            exc,
+                        )
+
+                per_chunk_payloads: List[Dict[str, Any]] = []
+                for chunk in ranked_chunks:
+                    try:
+                        try:
+                            chunk_graph = extract_sec_relationships(
+                                chunk.text,
+                                source_id=f"{acc_num}:{sec_key}",
+                                doc_id=acc_num,
+                                cik=cik,
+                                ticker=ticker,
+                                company_name=primary_name,
+                                form_type=effective_form,
+                                filing_date=filing_date_str,
+                                section_name=chunk.section_name,
+                                gics_sector=resolved_sector,
+                            )
+                        except TypeError:
+                            chunk_graph = extract_sec_relationships(chunk.text, source_id=f"{acc_num}:{sec_key}")
+                    except GraphExtractionError as exc:
+                        logger.warning(
+                            "Quarantined Phase 2d %s chunk %s: %s",
+                            section_label,
+                            chunk.chunk_id,
+                            exc,
+                        )
+                        continue
+
+                    if chunk_graph.get("nodes") or chunk_graph.get("edges"):
+                        for edge in chunk_graph.get("edges", []):
+                            eprops = dict(edge.get("properties") or {})
+                            eprops["evidence_chunk_ids"] = sorted(
+                                {*(eprops.get("evidence_chunk_ids") or []), chunk.chunk_id}
+                            )
+                            eprops["sec_graph_layer"] = target_layer
+                            edge["properties"] = eprops
+                        chunk_graph["chunk_id"] = chunk.chunk_id
+                        per_chunk_payloads.append(chunk_graph)
+
+                if not per_chunk_payloads:
+                    continue
+
+                graph_data = merge_chunk_extraction_payloads(per_chunk_payloads)
+                n, e = self._persist_sec_graph_data(
+                    primary_name=primary_name,
+                    primary_ticker=ticker,
+                    graph_data=graph_data,
+                    accession_number=acc_num,
+                    filing_date=filing_date_str,
+                    form_type=effective_form,
+                    section=section_label,
+                    source_text=str(sec_text),
+                    acceptance_datetime=acceptance_dt_str,
+                    evidence_chunk_ids=[c.chunk_id for c in raw_chunks],
+                )
+                extracted_nodes.extend(n)
+                extracted_edges.extend(e)
+
+        if self.pg_conn:
+            self._update_filing_queue(
+                accession_number=acc_num,
+                status="completed",
+                node_count=len(extracted_nodes),
+                edge_count=len(extracted_edges),
+            )
+
+        return {
+            "status": "completed",
+            "form_type": effective_form,
+            "sec_graph_layer": target_layer,
+            "accession_number": acc_num,
+            "structured_record": structured_rec,
+            "chunk_records": persisted_chunks,
             "nodes": len(extracted_nodes),
             "edges": len(extracted_edges),
         }

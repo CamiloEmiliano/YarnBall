@@ -22,7 +22,14 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .canon import SECFormType, get_corporate_action_harvest_forms, normalize_form_type
+from .canon import (
+    SECFormType,
+    SECGraphLayer,
+    get_corporate_action_harvest_forms,
+    get_form_spec,
+    get_governance_distress_harvest_forms,
+    normalize_form_type,
+)
 from .corporate_actions import (
     classify_exhibit_2_attachment,
     extract_corporate_action_metadata,
@@ -31,6 +38,16 @@ from .corporate_actions import (
 )
 from .disruption_gating import DEFAULT_MAX_FILING_CHARS
 from .foreign import filter_english_operational_text, sanitize_sec_6k_text
+from .governance_distress import (
+    classify_exhibit_95_attachment,
+    classify_exhibit_96_attachment,
+    extract_def14a_governance_sections,
+    extract_exhibit_96_operational_clauses,
+    extract_form_sd_summary,
+    parse_exhibit_95_mine_safety,
+    parse_form_25_delisting,
+    parse_nt_late_filing,
+)
 
 # ==============================================================================
 # Operational Exhibit 10 Classification & Clause Windowing (ADR-00048)
@@ -443,8 +460,10 @@ class EdgarClient:
         *,
         include_exhibit_10: bool = False,
         include_exhibit_2: bool = False,
+        include_exhibit_95: bool = False,
+        include_exhibit_96: bool = False,
     ) -> Dict[str, Any]:
-        """Extract structured sections from a 10-K or 10-K/A filing using edgartools TenK parser (ADR-00046 / ADR-00048 / ADR-00050)."""
+        """Extract structured sections from a 10-K or 10-K/A filing using edgartools TenK parser (ADR-00046 / ADR-00048 / ADR-00050 / ADR-00051)."""
         raw_form = getattr(filing, "form", None)
         canonical_form = (
             normalize_form_type(raw_form, default=SECFormType.FORM_10K.value)
@@ -471,6 +490,10 @@ class EdgarClient:
                 result["exhibit_10_contracts"] = []
             if include_exhibit_2:
                 result["exhibit_2_plans"] = []
+            if include_exhibit_95:
+                result["exhibit_95_mine_safety"] = []
+            if include_exhibit_96:
+                result["exhibit_96_mining_summaries"] = []
             return result
 
         try:
@@ -494,6 +517,10 @@ class EdgarClient:
                 result["exhibit_10_contracts"] = self.extract_exhibit_10_contracts(filing)
             if include_exhibit_2:
                 result["exhibit_2_plans"] = self.extract_exhibit_2_plans(filing)
+            if include_exhibit_95:
+                result["exhibit_95_mine_safety"] = self.extract_exhibit_95_mine_safety(filing)
+            if include_exhibit_96:
+                result["exhibit_96_mining_summaries"] = self.extract_exhibit_96_mining_summaries(filing)
 
         except Exception as e:
             logger.warning(f"Error extracting sections from {canonical_form} filing: {e}")
@@ -501,6 +528,10 @@ class EdgarClient:
                 result["exhibit_10_contracts"] = []
             if include_exhibit_2 and "exhibit_2_plans" not in result:
                 result["exhibit_2_plans"] = []
+            if include_exhibit_95 and "exhibit_95_mine_safety" not in result:
+                result["exhibit_95_mine_safety"] = []
+            if include_exhibit_96 and "exhibit_96_mining_summaries" not in result:
+                result["exhibit_96_mining_summaries"] = []
 
         return result
 
@@ -1135,6 +1166,258 @@ class EdgarClient:
                 )
         except Exception as e:
             logger.warning(f"Error extracting corporate action bundle for {canonical_form}: {e}")
+
+        return result
+
+    def extract_exhibit_95_mine_safety(self, filing: Any) -> List[Dict[str, Any]]:
+        """Extract and parse Exhibit 95 Dodd-Frank Section 1503 mine-safety disclosures (ADR-00051)."""
+        results: List[Dict[str, Any]] = []
+        if not filing:
+            return results
+
+        ex95_type_re = re.compile(r"^EX[- \t]?95(?:\.(\d+))?(?![0-9A-Za-z])", re.IGNORECASE)
+        ex95_desc_re = re.compile(r"\bexhibit\s*95(?:\.(\d+))?(?![0-9A-Za-z])", re.IGNORECASE)
+
+        try:
+            attachments = getattr(filing, "attachments", None)
+            if not attachments:
+                return results
+            for att in attachments:
+                raw_type = getattr(att, "document_type", "")
+                doc_type = raw_type.strip().upper() if isinstance(raw_type, str) else ""
+                raw_desc = getattr(att, "description", "")
+                desc = raw_desc.strip() if isinstance(raw_desc, str) else ""
+                raw_doc = getattr(att, "document", "")
+                doc_name = raw_doc.strip() if isinstance(raw_doc, str) else ""
+
+                category = classify_exhibit_95_attachment(doc_type, desc, doc_name)
+                if category is None:
+                    continue
+
+                raw_text = self._coerce_section_text(att)
+                if not raw_text:
+                    continue
+
+                records = [r.to_dict() for r in parse_exhibit_95_mine_safety(raw_text)]
+                type_match = ex95_type_re.match(doc_type) if doc_type else None
+                desc_match = ex95_desc_re.search(desc) if desc else None
+                if type_match:
+                    suffix = type_match.group(1)
+                    exhibit_key = f"EX-95.{suffix}" if suffix else "EX-95"
+                elif desc_match:
+                    suffix = desc_match.group(1)
+                    exhibit_key = f"EX-95.{suffix}" if suffix else "EX-95"
+                else:
+                    exhibit_key = "EX-95"
+
+                results.append(
+                    {
+                        "exhibit_key": exhibit_key,
+                        "description": desc,
+                        "matched_category": category,
+                        "records": records,
+                        "has_imminent_danger_or_closure": any(
+                            r.get("has_imminent_danger_or_closure") for r in records
+                        ),
+                        "text": raw_text[:DEFAULT_MAX_FILING_CHARS],
+                    }
+                )
+        except Exception as e:
+            logger.debug(f"Exhibit 95 extraction error: {e}")
+
+        return results
+
+    def extract_exhibit_96_mining_summaries(
+        self,
+        filing: Any,
+        *,
+        max_reports: int = 3,
+        max_chars: int = DEFAULT_MAX_FILING_CHARS,
+    ) -> List[Dict[str, Any]]:
+        """Pre-filter and clause-window Exhibit 96 mining technical report summaries (ADR-00051)."""
+        reports: List[Dict[str, Any]] = []
+        if not filing or max_reports <= 0:
+            return reports
+
+        ex96_type_re = re.compile(r"^EX[- \t]?96(?:\.(\d+))?(?![0-9A-Za-z])", re.IGNORECASE)
+        ex96_desc_re = re.compile(r"\bexhibit\s*96(?:\.(\d+))?(?![0-9A-Za-z])", re.IGNORECASE)
+
+        try:
+            attachments = getattr(filing, "attachments", None)
+            if not attachments:
+                return reports
+            for att in attachments:
+                raw_type = getattr(att, "document_type", "")
+                doc_type = raw_type.strip().upper() if isinstance(raw_type, str) else ""
+                raw_desc = getattr(att, "description", "")
+                desc = raw_desc.strip() if isinstance(raw_desc, str) else ""
+                raw_doc = getattr(att, "document", "")
+                doc_name = raw_doc.strip() if isinstance(raw_doc, str) else ""
+
+                category = classify_exhibit_96_attachment(doc_type, desc, doc_name)
+                if category is None:
+                    continue
+
+                raw_text = self._coerce_section_text(att)
+                if not raw_text:
+                    continue
+
+                filtered_text = extract_exhibit_96_operational_clauses(raw_text, max_chars=max_chars)
+                if not filtered_text:
+                    continue
+
+                type_match = ex96_type_re.match(doc_type) if doc_type else None
+                desc_match = ex96_desc_re.search(desc) if desc else None
+                if type_match:
+                    suffix = type_match.group(1)
+                    exhibit_key = f"EX-96.{suffix}" if suffix else "EX-96"
+                elif desc_match:
+                    suffix = desc_match.group(1)
+                    exhibit_key = f"EX-96.{suffix}" if suffix else "EX-96"
+                else:
+                    exhibit_key = "EX-96"
+
+                reports.append(
+                    {
+                        "exhibit_key": exhibit_key,
+                        "description": desc,
+                        "matched_category": category,
+                        "text": filtered_text,
+                        "raw_char_count": len(raw_text),
+                        "filtered_char_count": len(filtered_text),
+                    }
+                )
+                if len(reports) >= max_reports:
+                    break
+        except Exception as e:
+            logger.debug(f"Exhibit 96 extraction error: {e}")
+
+        return reports
+
+    def fetch_governance_distress_filings(
+        self,
+        ticker_or_cik: str,
+        *,
+        forms: Optional[Sequence[str]] = None,
+        year: Optional[int] = None,
+        limit: int = 5,
+    ) -> List[Any]:
+        """Fetch opt-in Phase 2d filings (DEF 14A, SD, NT 10-K, NT 10-Q, Form 25)."""
+        company = self.get_company(ticker_or_cik)
+        if not company:
+            return []
+
+        allowed = set(get_governance_distress_harvest_forms())
+        requested = (
+            [normalize_form_type(f) for f in forms]
+            if forms is not None
+            else list(get_governance_distress_harvest_forms())
+        )
+        canonical_forms = [f for f in requested if f in allowed]
+        if not canonical_forms:
+            return []
+
+        edgar_queries: List[str] = []
+        for form_code in canonical_forms:
+            if form_code == SECFormType.FORM_25.value:
+                edgar_queries.extend(["25", "25-NSE"])
+            else:
+                edgar_queries.append(form_code)
+
+        collected: List[Any] = []
+        seen_accessions: set[str] = set()
+        for q_form in edgar_queries:
+            try:
+                filings = company.get_filings(form=q_form)
+                if not filings:
+                    continue
+                for filing in filings:
+                    filing_date_str = str(getattr(filing, "filing_date", ""))
+                    if year and str(year) not in filing_date_str:
+                        continue
+                    acc_num = str(
+                        getattr(filing, "accession_number", getattr(filing, "accession_no", ""))
+                    )
+                    if acc_num and acc_num in seen_accessions:
+                        continue
+                    if acc_num:
+                        seen_accessions.add(acc_num)
+                    collected.append(filing)
+                    if len(collected) >= limit:
+                        return collected
+            except Exception as e:
+                logger.debug(f"Error fetching Phase 2d form {q_form} for '{ticker_or_cik}': {e}")
+        return collected
+
+    def extract_governance_distress_bundle(
+        self,
+        filing: Any,
+        *,
+        max_chars: int = DEFAULT_MAX_FILING_CHARS,
+    ) -> Dict[str, Any]:
+        """Extract layer-isolated DEF 14A, Form SD, NT 10-K/Q, or Form 25 delisting bundles."""
+        raw_form = getattr(filing, "form", None)
+        canonical_form = (
+            normalize_form_type(raw_form, default=SECFormType.FORM_DEF14A.value)
+            if isinstance(raw_form, str)
+            else SECFormType.FORM_DEF14A.value
+        )
+        spec = get_form_spec(canonical_form)
+        sec_layer = (
+            spec.graph_layer.value
+            if spec is not None
+            else SECGraphLayer.DOMAIN1_OPERATIONAL.value
+        )
+        filing_date_str = str(getattr(filing, "filing_date", ""))
+        acceptance_dt_str = self._extract_acceptance_datetime(filing)
+
+        result: Dict[str, Any] = {
+            "accession_number": getattr(filing, "accession_number", getattr(filing, "accession_no", "UNKNOWN")),
+            "filing_date": filing_date_str,
+            "acceptance_datetime": acceptance_dt_str,
+            "report_date": str(getattr(filing, "report_date", "")),
+            "form": canonical_form,
+            "sec_graph_layer": sec_layer,
+            "sections": {},
+            "structured_record": {},
+        }
+        if not filing:
+            return result
+
+        try:
+            raw_text = self._coerce_section_text(filing)
+            if canonical_form == SECFormType.FORM_DEF14A.value:
+                result["sections"] = extract_def14a_governance_sections(raw_text, max_chars=max_chars)
+            elif canonical_form == SECFormType.FORM_SD.value:
+                sd_summary = extract_form_sd_summary(
+                    raw_text,
+                    filing_date=filing_date_str or None,
+                    acceptance_datetime=acceptance_dt_str,
+                    max_chars=max_chars,
+                )
+                result["structured_record"] = sd_summary.to_dict()
+                if sd_summary.summary_text:
+                    result["sections"] = {"conflict_minerals_summary": sd_summary.summary_text}
+            elif canonical_form in (SECFormType.FORM_NT_10K.value, SECFormType.FORM_NT_10Q.value):
+                nt_assessment = parse_nt_late_filing(
+                    raw_text,
+                    canonical_form,
+                    filing_date=filing_date_str or None,
+                    acceptance_datetime=acceptance_dt_str,
+                    max_chars=max_chars,
+                )
+                result["structured_record"] = nt_assessment.to_dict()
+                if nt_assessment.narrative_excerpt:
+                    result["sections"] = {"late_filing_narrative": nt_assessment.narrative_excerpt}
+            elif canonical_form == SECFormType.FORM_25.value:
+                f25_rec = parse_form_25_delisting(
+                    raw_text,
+                    filing_date=filing_date_str or None,
+                    acceptance_datetime=acceptance_dt_str,
+                )
+                result["structured_record"] = f25_rec.to_dict()
+        except Exception as e:
+            logger.warning(f"Error extracting Phase 2d bundle for {canonical_form}: {e}")
 
         return result
 

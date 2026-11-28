@@ -437,11 +437,11 @@ SEC_FORM_CANON: Dict[SECFormType, SECFormSpec] = {
         category=SECFormCategory.GOVERNANCE_PROXY,
         graph_layer=SECGraphLayer.GOVERNANCE_INTERLOCK,
         ingestion_mode=SECIngestionMode.TEXT_LLM_EXTRACTION,
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         default_batch_harvest=False,
         allow_contract_termination=False,
         tracked_exhibits=(),
-        provenance_key=None,
+        provenance_key="SEC_DEF14A",
         base_confidence=0.95,
         roadmap_phase="Phase 2d",
         sector_scope="All 11 S&P 500 GICS sectors",
@@ -452,11 +452,11 @@ SEC_FORM_CANON: Dict[SECFormType, SECFormSpec] = {
         category=SECFormCategory.SECTOR_RAW_MATERIALS,
         graph_layer=SECGraphLayer.DOMAIN1_OPERATIONAL,
         ingestion_mode=SECIngestionMode.TEXT_LLM_EXTRACTION,
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         default_batch_harvest=False,
         allow_contract_termination=False,
         tracked_exhibits=(),
-        provenance_key=None,
+        provenance_key="SEC_FORM_SD",
         base_confidence=0.95,
         roadmap_phase="Phase 2d",
         sector_scope="Materials, Industrials, Aerospace, Electronics",
@@ -467,11 +467,11 @@ SEC_FORM_CANON: Dict[SECFormType, SECFormSpec] = {
         category=SECFormCategory.DISTRESS_LATE_FILING,
         graph_layer=SECGraphLayer.DOMAIN1_OPERATIONAL,
         ingestion_mode=SECIngestionMode.TEXT_LLM_EXTRACTION,
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         default_batch_harvest=False,
         allow_contract_termination=False,
         tracked_exhibits=(),
-        provenance_key=None,
+        provenance_key="SEC_NT_FILING",
         base_confidence=0.95,
         roadmap_phase="Phase 2d",
         sector_scope="All 11 S&P 500 GICS sectors",
@@ -482,11 +482,11 @@ SEC_FORM_CANON: Dict[SECFormType, SECFormSpec] = {
         category=SECFormCategory.DISTRESS_LATE_FILING,
         graph_layer=SECGraphLayer.DOMAIN1_OPERATIONAL,
         ingestion_mode=SECIngestionMode.TEXT_LLM_EXTRACTION,
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         default_batch_harvest=False,
         allow_contract_termination=False,
         tracked_exhibits=(),
-        provenance_key=None,
+        provenance_key="SEC_NT_FILING",
         base_confidence=0.95,
         roadmap_phase="Phase 2d",
         sector_scope="All 11 S&P 500 GICS sectors",
@@ -497,11 +497,11 @@ SEC_FORM_CANON: Dict[SECFormType, SECFormSpec] = {
         category=SECFormCategory.DISTRESS_LATE_FILING,
         graph_layer=SECGraphLayer.DOMAIN1_OPERATIONAL,
         ingestion_mode=SECIngestionMode.STRUCTURED_XML_OR_XBRL,
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         default_batch_harvest=False,
         allow_contract_termination=False,
         tracked_exhibits=(),
-        provenance_key=None,
+        provenance_key="SEC_FORM_25",
         base_confidence=1.00,
         roadmap_phase="Phase 2d",
         sector_scope="All 11 S&P 500 GICS sectors",
@@ -754,20 +754,20 @@ SEC_EXHIBIT_CANON: Dict[str, SECExhibitSpec] = {
     ),
     "Exhibit 95": SECExhibitSpec(
         exhibit_key="Exhibit 95",
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         applicable_forms=(SECFormType.FORM_10K, SECFormType.FORM_10Q),
         ingestion_mode=SECIngestionMode.HYBRID,
-        provenance_key=None,
+        provenance_key="SEC_EXHIBIT_95",
         base_confidence=0.98,
         roadmap_phase="Phase 2d",
         description="Mine Safety Disclosures (Dodd-Frank Section 1503, paired with Form 8-K Item 1.04).",
     ),
     "Exhibit 96": SECExhibitSpec(
         exhibit_key="Exhibit 96",
-        status=SECFormStatus.PLANNED,
+        status=SECFormStatus.ACTIVE,
         applicable_forms=(SECFormType.FORM_10K, SECFormType.FORM_20F),
         ingestion_mode=SECIngestionMode.TEXT_LLM_EXTRACTION,
-        provenance_key=None,
+        provenance_key="SEC_EXHIBIT_96",
         base_confidence=0.95,
         roadmap_phase="Phase 2d",
         description="Mining Technical Report Summaries (Reg S-K Subpart 1300) for Materials & Energy.",
@@ -929,7 +929,7 @@ SEC_8K_PRIORITY_TIERS: Tuple[Tuple[int, Tuple[str, ...]], ...] = (
 
 
 # ==============================================================================
-# 4. UNIFIED STATUTORY SECTION & PASS-2 GLEANING CANON (34 SECTIONS)
+# 4. UNIFIED STATUTORY SECTION & PASS-2 GLEANING CANON (39 SECTIONS)
 # ==============================================================================
 
 _PERIODIC_FORMS: Tuple[SECFormType, ...] = (
@@ -1291,6 +1291,74 @@ SEC_SECTION_CANON: Tuple[SECSectionSpec, ...] = (
         high_signal_gleaning=True,
         gleaning_match_pattern=re.compile(r"\bexhibit\s*2(?:\.\d+)?\b", re.IGNORECASE),
     ),
+    # Governance Interlocks, Raw Materials & Distress Filings (ADR-00051)
+    SECSectionSpec(
+        canonical_name="Governance - Board Interlocks & Item 404 Related-Party (DEF 14A)",
+        header_pattern=re.compile(
+            r"(?:\n|^)\s*(?:BOARD\s+OF\s+DIRECTORS\b|CERTAIN\s+RELATIONSHIPS\s+AND\s+RELATED\s+(?:PERSON|PARTY)\s+TRANSACTIONS\b|ITEM\s+404\b)",
+            re.IGNORECASE,
+        ),
+        applicable_forms=(SECFormType.FORM_DEF14A,),
+        high_signal_gleaning=True,
+        gleaning_match_pattern=re.compile(
+            r"\bboard\s+interlocks?\b|\bitem\s*404\b|\brelated[-\s]?party\b|\bdef\s*14a\b",
+            re.IGNORECASE,
+        ),
+    ),
+    SECSectionSpec(
+        canonical_name="Conflict Minerals & 3TG Smelter Disclosure (Form SD)",
+        header_pattern=re.compile(
+            r"(?:\n|^)\s*(?:CONFLICT\s+MINERALS\s+(?:DISCLOSURE|REPORT)\b|SECTION\s+1\.\d+\s*[-–—.]\s*CONFLICT\s+MINERALS\b)",
+            re.IGNORECASE,
+        ),
+        applicable_forms=(SECFormType.FORM_SD,),
+        high_signal_gleaning=True,
+        gleaning_match_pattern=re.compile(
+            r"\bconflict\s+minerals?\b|\b3tg\b|\bsmelter\b|\bform\s*sd\b",
+            re.IGNORECASE,
+        ),
+    ),
+    SECSectionSpec(
+        canonical_name="Late Filing Narrative Explanation (NT 10-K/NT 10-Q)",
+        header_pattern=re.compile(
+            r"(?:\n|^)\s*(?:PART\s+III\s*[-–—.]\s*NARRATIVE\b|EXPLANATION\s+OF\s+INABILITY\s+TO\s+TIMELY\s+FILE\b)",
+            re.IGNORECASE,
+        ),
+        applicable_forms=(SECFormType.FORM_NT_10K, SECFormType.FORM_NT_10Q),
+        high_signal_gleaning=True,
+        gleaning_match_pattern=re.compile(
+            r"\blate\s+filing\b|\bpart\s+iii\b|\bnt\s*10-[kq]\b",
+            re.IGNORECASE,
+        ),
+    ),
+    SECSectionSpec(
+        canonical_name="Exhibit 95 - Mine Safety Disclosures",
+        header_pattern=re.compile(
+            r"(?:\n|^)\s*(?:EXHIBIT\s+95(?:\.\d+)?\b[.\s–—\-]+MINE\s+SAFETY\b|MINE\s+SAFETY\s+DISCLOSURES?\b)",
+            re.IGNORECASE,
+        ),
+        applicable_forms=(SECFormType.FORM_10K, SECFormType.FORM_10Q),
+        high_signal_gleaning=False,
+        sector_gleaning_only=("Materials", "Energy"),
+        gleaning_match_pattern=re.compile(
+            r"\bexhibit\s*95(?:\.\d+)?\b|\bmine\s+safety\s+disclosures?\b",
+            re.IGNORECASE,
+        ),
+    ),
+    SECSectionSpec(
+        canonical_name="Exhibit 96 - Mining Technical Report Summary",
+        header_pattern=re.compile(
+            r"(?:\n|^)\s*(?:EXHIBIT\s+96(?:\.\d+)?\b[.\s–—\-]+(?:MINING\s+)?TECHNICAL\s+REPORT\s+SUMMARY\b)",
+            re.IGNORECASE,
+        ),
+        applicable_forms=(SECFormType.FORM_10K, SECFormType.FORM_20F),
+        high_signal_gleaning=False,
+        sector_gleaning_only=("Materials", "Energy"),
+        gleaning_match_pattern=re.compile(
+            r"\bexhibit\s*96(?:\.\d+)?\b|\btechnical\s+report\s+summary\b",
+            re.IGNORECASE,
+        ),
+    ),
 )
 
 _ITEM_1B_EXCLUSION_RE = re.compile(r"\bitem\s*1b\b", re.IGNORECASE)
@@ -1321,11 +1389,20 @@ _FORM_ALIASES: Dict[str, str] = {
     "SC 14D-9/A": SECFormType.FORM_SC_14D9.value,
     "SC14D9": SECFormType.FORM_SC_14D9.value,
     "DEF14A": SECFormType.FORM_DEF14A.value,
+    "DEF 14A/A": SECFormType.FORM_DEF14A.value,
+    "DEF14A/A": SECFormType.FORM_DEF14A.value,
+    "SD/A": SECFormType.FORM_SD.value,
     "SC13D": SECFormType.FORM_SC_13D.value,
     "SC13G": SECFormType.FORM_SC_13G.value,
     "13F": SECFormType.FORM_13F_HR.value,
     "NT10-K": SECFormType.FORM_NT_10K.value,
+    "NT 10-K/A": SECFormType.FORM_NT_10K.value,
+    "NT10-K/A": SECFormType.FORM_NT_10K.value,
     "NT10-Q": SECFormType.FORM_NT_10Q.value,
+    "NT 10-Q/A": SECFormType.FORM_NT_10Q.value,
+    "NT10-Q/A": SECFormType.FORM_NT_10Q.value,
+    "25-NSE": SECFormType.FORM_25.value,
+    "25/A": SECFormType.FORM_25.value,
 }
 
 _FORM_VALUE_MAP: Dict[str, SECFormType] = {ft.value: ft for ft in SECFormType}
@@ -1383,6 +1460,20 @@ def get_corporate_action_harvest_forms() -> Tuple[str, ...]:
         for spec in SEC_FORM_CANON.values()
         if spec.status == SECFormStatus.ACTIVE
         and spec.category == SECFormCategory.CORPORATE_ACTION_MA_SPINOFF
+    )
+
+
+def get_governance_distress_harvest_forms() -> Tuple[str, ...]:
+    """Return canonical ACTIVE form codes for Phase 2d governance, raw-materials & distress filings (ADR-00051)."""
+    target_categories = (
+        SECFormCategory.GOVERNANCE_PROXY,
+        SECFormCategory.SECTOR_RAW_MATERIALS,
+        SECFormCategory.DISTRESS_LATE_FILING,
+    )
+    return tuple(
+        spec.form_type.value
+        for spec in SEC_FORM_CANON.values()
+        if spec.status == SECFormStatus.ACTIVE and spec.category in target_categories
     )
 
 
@@ -1475,6 +1566,7 @@ __all__ = [
     "get_default_harvest_forms",
     "get_foreign_harvest_forms",
     "get_corporate_action_harvest_forms",
+    "get_governance_distress_harvest_forms",
     "get_forms_by_status",
     "get_forms_by_layer",
     "is_termination_eligible_form",

@@ -28,6 +28,7 @@ from ingestion.sec.canon import (
     get_foreign_harvest_forms,
     get_forms_by_layer,
     get_forms_by_status,
+    get_governance_distress_harvest_forms,
     get_sec_provenance_confidence_map,
     get_section_patterns,
     is_high_signal_section,
@@ -78,7 +79,7 @@ def test_sec_form_canon_complete_bijection_and_bounds() -> None:
     assert set(SEC_FORM_CANON.keys()) == set(SECFormType)
     assert len(SEC_FORM_CANON) == 33
     assert len(SEC_EXHIBIT_CANON) == 9
-    assert len(SEC_SECTION_CANON) == 34
+    assert len(SEC_SECTION_CANON) == 39
 
     for ft, spec in SEC_FORM_CANON.items():
         assert spec.form_type is ft
@@ -92,7 +93,13 @@ def test_sec_form_canon_complete_bijection_and_bounds() -> None:
 
     assert SECFormType.FORM_13F_HR in get_forms_by_status(SECFormStatus.OPTIONAL_ABLATION)
     assert SECFormType.FORM_424B2 in get_forms_by_layer(SECGraphLayer.FINANCING_OFFERING)
-    assert SECFormType.FORM_DEF14A in get_forms_by_status(SECFormStatus.PLANNED)
+    assert get_forms_by_status(SECFormStatus.PLANNED) == ()
+    assert SECFormType.FORM_DEF14A in get_forms_by_status(SECFormStatus.ACTIVE)
+    assert SECFormType.FORM_DEF14A in get_forms_by_layer(SECGraphLayer.GOVERNANCE_INTERLOCK)
+    assert SECFormType.FORM_SD in get_forms_by_status(SECFormStatus.ACTIVE)
+    assert SECFormType.FORM_NT_10K in get_forms_by_status(SECFormStatus.ACTIVE)
+    assert SECFormType.FORM_NT_10Q in get_forms_by_status(SECFormStatus.ACTIVE)
+    assert SECFormType.FORM_25 in get_forms_by_status(SECFormStatus.ACTIVE)
     assert SECFormType.FORM_10 in get_forms_by_status(SECFormStatus.ACTIVE)
     assert SECFormType.FORM_S1 in get_forms_by_status(SECFormStatus.ACTIVE)
     assert SECFormType.FORM_DEFM14A in get_forms_by_status(SECFormStatus.ACTIVE)
@@ -110,6 +117,7 @@ def test_sec_form_canon_complete_bijection_and_bounds() -> None:
         "SC TO-T",
         "SC 14D-9",
     )
+    assert get_governance_distress_harvest_forms() == ("DEF 14A", "SD", "NT 10-K", "NT 10-Q", "25")
 
 
 def test_sec_8k_items_exhaustive_descriptions_and_tier_bijection() -> None:
@@ -154,6 +162,11 @@ def test_termination_eligibility_strict_adr00033() -> None:
         "DEFM14A",
         "SC TO-T",
         "SC 14D-9",
+        "DEF 14A",
+        "SD",
+        "NT 10-K",
+        "NT 10-Q",
+        "25",
         "13F-HR",
         "424B2",
         "",
@@ -176,6 +189,8 @@ def test_default_harvest_forms_domain1_active_only() -> None:
     assert SEC_EXHIBIT_CANON["Exhibit 101 / XBRL"].status == SECFormStatus.ACTIVE
     assert SEC_EXHIBIT_CANON["Exhibit 8"].status == SECFormStatus.ACTIVE
     assert SEC_EXHIBIT_CANON["Exhibit 2"].status == SECFormStatus.ACTIVE
+    assert SEC_EXHIBIT_CANON["Exhibit 95"].status == SECFormStatus.ACTIVE
+    assert SEC_EXHIBIT_CANON["Exhibit 96"].status == SECFormStatus.ACTIVE
     assert "Exhibit 99.1" in SEC_FORM_CANON[SECFormType.FORM_8K].tracked_exhibits
     assert "Exhibit 99.1" in SEC_FORM_CANON[SECFormType.FORM_8KA].tracked_exhibits
 
@@ -204,6 +219,12 @@ def test_ontology_provenance_confidence_parity_without_cycle() -> None:
         "SEC_DEFM14A",
         "SEC_TENDER_OFFER",
         "SEC_EXHIBIT_2",
+        "SEC_DEF14A",
+        "SEC_FORM_SD",
+        "SEC_NT_FILING",
+        "SEC_FORM_25",
+        "SEC_EXHIBIT_95",
+        "SEC_EXHIBIT_96",
     }
     for key, conf in sec_map.items():
         assert key in PROVENANCE_CONFIDENCE_MAP

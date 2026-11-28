@@ -214,6 +214,7 @@ PROVENANCE_CONFIDENCE_MAP: Dict[str, float] = {
     "SEC_EXHIBIT_8": 1.00,           # Foreign Private Issuer Exhibit 8 subsidiaries (ADR-00049)
     "SEC_FORM_4": 1.00,              # Official SEC insider transaction XML
     "SEC_XBRL_COMPANYFACTS": 1.00,   # Structured US-GAAP/IFRS XBRL companyfacts (DIO & ASC 280)
+    "SEC_FORM_25": 1.00,             # Statutory exchange delisting notification Form 25 (ADR-00051)
     "SEC_10K_ITEM1": 0.98,           # Form 10-K Item 1 Business
     "SEC_20F": 0.98,                 # Foreign Private Issuer Form 20-F / 20-F/A (ADR-00049)
     "SEC_40F": 0.98,                 # Canadian MJDS Form 40-F annual report (ADR-00049)
@@ -222,12 +223,17 @@ PROVENANCE_CONFIDENCE_MAP: Dict[str, float] = {
     "SEC_F1": 0.98,                  # Foreign IPO Form F-1 Registration Statement (ADR-00050)
     "SEC_EXHIBIT_10": 0.98,          # Operational Exhibit 10 material contracts (ADR-00048)
     "SEC_EXHIBIT_2": 0.98,           # Exhibit 2 Plan of Acquisition, Merger or Divestiture (ADR-00050)
+    "SEC_EXHIBIT_95": 0.98,          # Exhibit 95 Dodd-Frank 1503 Mine Safety Disclosures (ADR-00051)
     "SEC_10Q": 0.95,                 # Form 10-Q Segment & supply disclosure
     "SEC_8K": 0.95,                  # Form 8-K Material Event Disclosure
     "SEC_6K": 0.95,                  # Foreign Private Issuer Form 6-K current report (ADR-00049)
     "SEC_S4_F4": 0.95,               # Form S-4 / F-4 Merger Registration Statement (ADR-00050)
     "SEC_DEFM14A": 0.95,             # Definitive Merger Proxy DEFM14A (ADR-00050)
     "SEC_TENDER_OFFER": 0.95,        # Tender Offer SC TO-T / SC 14D-9 (ADR-00050)
+    "SEC_DEF14A": 0.95,              # Definitive Proxy DEF 14A Governance Interlocks (ADR-00051)
+    "SEC_FORM_SD": 0.95,             # Specialized Disclosure Form SD 3TG Conflict Minerals (ADR-00051)
+    "SEC_NT_FILING": 0.95,           # Rule 12b-25 Late Filing Notice NT 10-K / NT 10-Q (ADR-00051)
+    "SEC_EXHIBIT_96": 0.95,          # Exhibit 96 Mining Technical Report Summary (ADR-00051)
     "MULTI_TEACHER_CONSENSUS": 0.85, # 2-of-3 Frontier LLM Consensus
     "FINANCIAL_NEWS_VERIFIED": 0.75, # News article corroboration
     "NEWS_EXTRACTION": 0.60,         # Single news article extraction
