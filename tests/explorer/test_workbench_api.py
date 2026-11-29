@@ -173,6 +173,18 @@ def test_readiness_and_catalog_discovery(tmp_path, monkeypatch):
         "explorer.workbench_api.YarnBallModelClient.check_health",
         lambda self, timeout_sec=1.0: (False, "offline test mock"),
     )
+    monkeypatch.setattr(
+        "embedding.embedder.verify_embedder_ready",
+        lambda **kwargs: {
+            "healthy": False,
+            "ready": False,
+            "model": "qwen3-embedding:0.6b",
+            "dim": 0,
+            "expected_dim": 1024,
+            "mock": False,
+            "detail": "offline test mock",
+        },
+    )
 
     root_resp = bundle.client.get("/")
     assert root_resp.status_code == 200

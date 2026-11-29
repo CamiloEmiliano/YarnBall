@@ -3,8 +3,8 @@
 Provides a zero-internal-dependency reranking interface (`RerankerPort`) for evaluating
 Arm `E3` (`qwen3-embedding:0.6b` Hybrid RRF top-M -> compact cross-encoder) against larger
 first-stage bi-encoders (`E2` 4B MRL, `E2b` 8B MRL):
-- Default local backend: `Qwen/Qwen3-Reranker-0.6B` (configurable via `RERANKER_MODEL`
-  to alternatives such as `BAAI/bge-reranker-v2-m3`), CPU-pinned by default for live serving.
+- Default local backend: `BAAI/bge-reranker-v2-m3` (`CrossEncoder`-native, configurable via `RERANKER_MODEL`
+  to alternatives such as `tomaarsen/Qwen3-Reranker-0.6B-seq-cls`), CPU-pinned by default for live serving.
 - Explicit deterministic mock backend (`DeterministicMockReranker`, opt-in via
   `allow_mock=True` or `YARNBALL_RERANKER_MOCK=1`) for offline CI and unit tests.
 """
@@ -19,7 +19,8 @@ from typing import Any, List, Optional, Protocol, Sequence, Tuple, runtime_check
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_RERANKER_MODEL: str = "Qwen/Qwen3-Reranker-0.6B"
+DEFAULT_RERANKER_MODEL: str = "BAAI/bge-reranker-v2-m3"
+QWEN3_SEQ_CLS_RERANKER_MODEL: str = "tomaarsen/Qwen3-Reranker-0.6B-seq-cls"
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 _reranker_instance: Optional[RerankerPort] = None
@@ -176,6 +177,7 @@ def get_reranker(
 
 __all__ = [
     "DEFAULT_RERANKER_MODEL",
+    "QWEN3_SEQ_CLS_RERANKER_MODEL",
     "DeterministicMockReranker",
     "LocalCrossEncoderReranker",
     "RerankerPort",

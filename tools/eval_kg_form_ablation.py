@@ -16,8 +16,10 @@ from typing import List, Optional
 
 from knowledge_graph.ablation import (
     load_gold_queries,
+    load_snapshot_tables,
     render_ablation_artifacts,
     run_kg_form_ablation_study,
+    validate_gold_queries_against_chunks,
 )
 
 
@@ -77,7 +79,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--arms",
         type=str,
         default="E1,E2,E3",
-        help="Comma-separated embedder/reranker arms (E1, E2, E2b, E3; default: E1,E2,E3).",
+        help="Comma-separated embedder/reranker arms (E1, E2, E2b, E3, E3a, E3b; default: E1,E2,E3).",
+    )
+    parser.add_argument(
+        "--skip-query-validation",
+        action="store_true",
+        help="Skip fail-closed validation of gold query chunk IDs against chunks.parquet.",
     )
     parser.add_argument(
         "--no-lofo",
@@ -117,6 +124,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     out_dir = Path(args.output_dir) if args.output_dir else (Path("data") / "eval" / "adr00047" / run_id)
 
     gold_queries = load_gold_queries(args.queries_jsonl)
+    if gold_queries and not args.skip_query_validation:
+        _, _, chunks = load_snapshot_tables(Path(args.snapshot_dir))
+        validate_gold_queries_against_chunks(gold_queries, chunks)
     scorecard = run_kg_form_ablation_study(
         snapshot_dir=Path(args.snapshot_dir),
         as_of=args.as_of,

@@ -25,6 +25,10 @@ os.environ["POSTGRES_URL"] = host_dsn
 os.environ["EDGAR_LOCAL_DATA_DIR"] = "/tmp/edgar"
 Path("/tmp/edgar").mkdir(parents=True, exist_ok=True)
 
+# Prevent unmocked HuggingFace Hub network retries during offline unit tests
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
 import pytest
 
 

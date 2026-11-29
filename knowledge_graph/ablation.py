@@ -39,7 +39,12 @@ import pyarrow.parquet as pq
 from contagion.cascade import CascadeEdge, CascadeGraph, SparseNetworkCascadeEngine
 from contagion.parameters import resolve_edge_cascade_parameters
 from embedding.embedder import embed_documents, embed_query, get_embedding_dim
-from embedding.reranker import DEFAULT_RERANKER_MODEL, RerankerPort, get_reranker
+from embedding.reranker import (
+    DEFAULT_RERANKER_MODEL,
+    QWEN3_SEQ_CLS_RERANKER_MODEL,
+    RerankerPort,
+    get_reranker,
+)
 from ingestion.sec.canon import SECGraphLayer, get_form_spec, normalize_form_type
 from knowledge_graph.communities import _run_hierarchical_partition, filter_structural_edges_pit
 from retrieval.pipeline import MAX_SUBGRAPH_EDGES
@@ -106,6 +111,24 @@ DEFAULT_EMBEDDER_ARMS: Dict[str, EmbedderArmSpec] = {
         mrl_dim=None,
         use_reranker=True,
         reranker_model=DEFAULT_RERANKER_MODEL,
+        live_deployable=True,
+    ),
+    "E3a": EmbedderArmSpec(
+        arm_id="E3a",
+        label="qwen3-embedding:0.6b + BAAI/bge-reranker-v2-m3",
+        embedder_model="qwen3-embedding:0.6b",
+        mrl_dim=None,
+        use_reranker=True,
+        reranker_model=DEFAULT_RERANKER_MODEL,
+        live_deployable=True,
+    ),
+    "E3b": EmbedderArmSpec(
+        arm_id="E3b",
+        label="qwen3-embedding:0.6b + Qwen3-Reranker-0.6B-seq-cls",
+        embedder_model="qwen3-embedding:0.6b",
+        mrl_dim=None,
+        use_reranker=True,
+        reranker_model=QWEN3_SEQ_CLS_RERANKER_MODEL,
         live_deployable=True,
     ),
 }
@@ -355,6 +378,52 @@ def load_gold_queries(queries_jsonl: Optional[Path | str]) -> List[GoldQueryCase
             )
         )
     return cases
+
+
+def validate_gold_queries_against_chunks(
+    gold_queries: Sequence[GoldQueryCase],
+    chunks: Sequence[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    """Fail-closed validation ensuring every gold query has unique IDs and resolving chunk IDs (ADR-00052)."""
+    available_ids: Set[str] = {
+        str(c.get("chunk_id") or "").strip()
+        for c in chunks
+        if str(c.get("chunk_id") or "").strip()
+    }
+    seen_qids: Set[str] = set()
+    unique_relevant: Set[str] = set()
+    form_type_counts: Dict[str, int] = defaultdict(int)
+
+    for case in gold_queries:
+        qid = str(case.query_id or "").strip()
+        if not qid:
+            raise ValueError("GoldQueryCase has an empty query_id.")
+        if qid in seen_qids:
+            raise ValueError(f"Duplicate query_id '{qid}' in gold queries.")
+        seen_qids.add(qid)
+
+        if not str(case.query or "").strip():
+            raise ValueError(f"GoldQueryCase '{qid}' has an empty query string.")
+        if not case.relevant_chunk_ids:
+            raise ValueError(f"GoldQueryCase '{qid}' has no relevant_chunk_ids.")
+
+        for cid in case.relevant_chunk_ids:
+            clean_cid = str(cid).strip()
+            if clean_cid not in available_ids:
+                raise ValueError(
+                    f"GoldQueryCase '{qid}' references missing chunk_id '{clean_cid}' absent from chunks.parquet."
+                )
+            unique_relevant.add(clean_cid)
+
+        for ft in case.form_types:
+            form_type_counts[normalize_form_type(ft)] += 1
+
+    return {
+        "valid": True,
+        "query_count": len(gold_queries),
+        "unique_relevant_chunks": len(unique_relevant),
+        "form_type_counts": dict(sorted(form_type_counts.items())),
+    }
 
 
 def filter_snapshot_by_forms_and_layer(
@@ -1566,4 +1635,5 @@ __all__ = [
     "paired_bootstrap_delta_ci_95",
     "render_ablation_artifacts",
     "run_kg_form_ablation_study",
+    "validate_gold_queries_against_chunks",
 ]

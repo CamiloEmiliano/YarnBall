@@ -31,7 +31,19 @@ class InitDbTests(unittest.TestCase):
         connect_mock.assert_called()
 
     @patch("tools.init_db.psycopg2.connect")
-    def test_create_queue_table_runs_schema(self, connect_mock) -> None:
+    @patch(
+        "embedding.embedder.verify_embedder_ready",
+        return_value={
+            "healthy": True,
+            "ready": True,
+            "model": "qwen3-embedding:0.6b",
+            "dim": 1024,
+            "expected_dim": 1024,
+            "mock": True,
+            "detail": "mock-enabled",
+        },
+    )
+    def test_create_queue_table_runs_schema(self, _verify_mock, connect_mock) -> None:
         connect_mock.return_value.__enter__.return_value.cursor.return_value.fetchone.return_value = (
             None
         )

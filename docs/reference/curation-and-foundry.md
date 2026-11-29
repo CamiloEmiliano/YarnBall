@@ -44,6 +44,10 @@ Static AST API reference for `curation/`, `sft_pipeline/`, and `tools/` (paired 
 
 ::: tools.build_kg_snapshot
 
+::: tools.build_phase4_ablation_snapshot
+
+::: tools.eval_kg_form_ablation
+
 ::: tools.reextract_sp500_chunks
 
 ::: tools.dry_run_sec_8k_contagion
