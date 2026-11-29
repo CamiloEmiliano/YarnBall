@@ -17,7 +17,7 @@ End-to-end audit of runtime LLM callers uncovered a destructive split-brain betw
    - [`knowledge_graph/graph_store.py`](../../knowledge_graph/graph_store.py) defaults `QWEN_MODEL_NAME` to `"qwen3:8b"`, reads `QWEN_API_BASE`, and sends raw `httpx` `/api/generate` (`"format": "json"`) prompts.
    - [`ingestion/sec/parser.py`](../../ingestion/sec/parser.py) (`extract_sec_relationships`) imports `OLLAMA_API_BASE`, `OLLAMA_MODEL_NAME`, and `_clean_json_response` directly from `knowledge_graph/graph_store.py`, bypassing `YarnBallModelClient`.
    - [`retrieval/text_to_cql.py`](../../retrieval/text_to_cql.py) duplicates `_default_ollama_url()`, defaults `QWEN_MODEL_NAME` to `"qwen3:8b"`, and uses raw `httpx` prompting rather than `YarnBallModelClient` (`TEXT_TO_CYPHER`).
-   - [`.env.example`](../../.env.example) still documents `QWEN_MODEL_NAME=qwen3:8b` and `QWEN_API_BASE`.
+   - `.env.example` still documents `QWEN_MODEL_NAME=qwen3:8b` and `QWEN_API_BASE`.
 2. **8 GB VRAM Thrashing & Lost SFT/DPO Alignment**:
    - Under `Q4_K_M`, `yarnball-qwen:7b` (`data/merged_model/yarnball-qwen-7b-q4_k_m.gguf`) consumes ~4.3 GB VRAM, fits cleanly inside an 8 GB GPU budget, and achieved `100.0%` functional accuracy at `74.89 tok/s` across all 5 tasks (`EXTRACT_SEC_GRAPH`, `EXTRACT_NEWS_EVENT`, `TEXT_TO_CYPHER`, `CONTAGION_REASONING`, `PORTFOLIO_RECOMMENDATION`) in [`data/dpo/benchmark_post_dpo_scorecard.json`](../../data/dpo/benchmark_post_dpo_scorecard.json).
    - Keeping non-FT `qwen3:8b` active for KG extraction and Text-to-Cypher while `yarnball-qwen:7b` handles reasoning forces Ollama to evict and reload ~4.5 GB models inside 8 GB VRAM, and forfeits DPO negative-control rejection (`"(none)"`), token budgets, and runaway-loop protection.
@@ -56,7 +56,7 @@ Purge all runtime non-FT `qwen3:8b` defaults and duplicate Ollama HTTP clients p
    - [`ingestion/sec/parser.py`](../../ingestion/sec/parser.py): Update `extract_sec_relationships` to invoke `YarnBallModelClient` (`task="EXTRACT_SEC_GRAPH"`) rather than borrowing `OLLAMA_MODEL_NAME="qwen3:8b"` from `graph_store.py`.
    - [`retrieval/text_to_cql.py`](../../retrieval/text_to_cql.py): Replace `QWEN_MODEL_NAME="qwen3:8b"` and raw `_call_llm` `httpx` requests with `YarnBallModelClient` (`task="TEXT_TO_CYPHER"`), removing `qwen3:8b` docstrings/comments and keeping `TextToCQL.clean_cypher` + `CypherASTWhitelistGuardrail` intact.
 3. **Environment & Configuration Cleanup**:
-   - Update [`.env.example`](../../.env.example) to replace `QWEN_MODEL_NAME=qwen3:8b` and `QWEN_API_BASE` with `YARNBALL_MODEL_TAG=yarnball-qwen:7b` and `OLLAMA_API_BASE`.
+   - Update `.env.example` to replace `QWEN_MODEL_NAME=qwen3:8b` and `QWEN_API_BASE` with `YARNBALL_MODEL_TAG=yarnball-qwen:7b` and `OLLAMA_API_BASE`.
    - Enforce a CI/test check confirming no runtime module (`knowledge_graph/`, `ingestion/`, `retrieval/`, `explorer/`, `contagion/`, `streaming/`) references `qwen3` or `QWEN_MODEL_NAME`.
 
 ---

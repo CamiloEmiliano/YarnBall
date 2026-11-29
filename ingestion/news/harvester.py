@@ -417,7 +417,7 @@ def insert_extracted_article(
     close_after = False
     if conn is None:
         try:
-            conn = _connect_db(os.getenv("FINANCIAL_RAG_DB", "financial_rag"))
+            conn = _connect_db(os.environ["FINANCIAL_RAG_DB"])
             close_after = True
         except Exception as exc:
             logger.warning(f"Database connection error in insert_extracted_article: {exc}")
@@ -539,9 +539,9 @@ def process_scraping_message(message_data: Dict[str, Any], conn=None) -> bool:
 
 def run_worker(topic: Optional[str] = None, max_messages: Optional[int] = None) -> None:
     """Run continuous scraping worker consuming from Kafka."""
-    kafka_topic = topic or os.getenv("KAFKA_TOPIC", "financial_news_raw")
-    bootstrap_servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
-    group_id = os.getenv("KAFKA_GROUP_ID", "scraping-worker-group")
+    kafka_topic = topic or os.environ["KAFKA_TOPIC"]
+    bootstrap_servers = os.environ["KAFKA_BOOTSTRAP_SERVERS"]
+    group_id = os.environ["KAFKA_GROUP_ID"]
 
     if KafkaConsumer is None:
         raise RuntimeError("kafka-python is required to run the Kafka worker.")

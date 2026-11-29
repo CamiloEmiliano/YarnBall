@@ -40,11 +40,6 @@ def test_runtime_modules_contain_no_legacy_qwen3_or_env_vars():
             if m:
                 violations.append((str(py_file.relative_to(PROJECT_ROOT)), m.group(0)))
 
-    env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
-    m_env = forbidden_re.search(env_example)
-    if m_env:
-        violations.append((".env.example", m_env.group(0)))
-
     assert violations == [], f"Found forbidden non-FT Qwen references: {violations}"
 
 

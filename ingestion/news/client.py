@@ -75,7 +75,7 @@ logger = logging.getLogger("ingestion.news.client")
 
 # Load tickers from environment variable (comma-separated)
 FINNHUB_TICKERS = [t.strip() for t in os.getenv("FINNHUB_TICKERS", "").split(",") if t.strip()]
-HIST_DATETIME_FORMAT = os.getenv("HIST_DATETIME_FORMAT", "%Y-%m-%d %H:%M:%S")
+HIST_DATETIME_FORMAT = os.getenv("HIST_DATETIME_FORMAT", "").strip()
 
 
 class TokenBucket:

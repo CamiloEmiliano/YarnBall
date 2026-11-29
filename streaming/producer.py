@@ -142,8 +142,8 @@ def _init_topic(topic: str | None) -> None:
     if KafkaAdminClient is None or not topic:
         return
     admin = KafkaAdminClient(bootstrap_servers=os.getenv("KAFKA_BOOTSTRAP_SERVERS"))
-    num_partitions = int(os.getenv("KAFKA_TOPIC_PARTITIONS", "6"))
-    replication_factor = int(os.getenv("KAFKA_TOPIC_REPLICATION_FACTOR", "1"))
+    num_partitions = int(os.environ["KAFKA_TOPIC_PARTITIONS"])
+    replication_factor = int(os.environ["KAFKA_TOPIC_REPLICATION_FACTOR"])
     try:
         admin.create_topics([NewTopic(name=topic, num_partitions=num_partitions, replication_factor=replication_factor)])
     except Exception:

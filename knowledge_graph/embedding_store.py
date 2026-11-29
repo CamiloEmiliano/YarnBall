@@ -156,7 +156,10 @@ def store_node_embeddings(
     try:
         from tools.init_db import _connect_db
 
-        conn = _connect_db(os.getenv("FINANCIAL_RAG_DB", "financial_rag"))
+        db_name = os.getenv("FINANCIAL_RAG_DB", "").strip()
+        if not db_name:
+            raise RuntimeError("Required environment variable 'FINANCIAL_RAG_DB' is not set.")
+        conn = _connect_db(db_name)
         close_after = True
     except Exception:
         from .db import pg_connection

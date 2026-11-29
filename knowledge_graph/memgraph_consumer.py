@@ -40,9 +40,10 @@ from .graph_store import GraphExtractionError, store_graph_entities
 from streaming.producer import send_to_dlt, get_producer
 
 # Dedicated consumer group for Memgraph to allow independent scaling & offset tracking
-KAFKA_MEMGRAPH_GROUP_ID = os.getenv(
-    "KAFKA_MEMGRAPH_GROUP_ID",
-    f"{os.getenv('KAFKA_GROUP_ID', 'financial_rag')}-memgraph",
+KAFKA_MEMGRAPH_GROUP_ID = os.getenv("KAFKA_MEMGRAPH_GROUP_ID", "").strip() or (
+    f"{os.getenv('KAFKA_GROUP_ID', '').strip()}-memgraph"
+    if os.getenv("KAFKA_GROUP_ID", "").strip()
+    else ""
 )
 
 

@@ -14,13 +14,32 @@ from __future__ import annotations
 import logging
 import math
 import os
+from pathlib import Path
 import re
 from typing import Any, List, Optional, Protocol, Sequence, Tuple, runtime_checkable
 
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env")
+except ImportError:
+    pass
+
 logger = logging.getLogger(__name__)
 
-DEFAULT_RERANKER_MODEL: str = "BAAI/bge-reranker-v2-m3"
-QWEN3_SEQ_CLS_RERANKER_MODEL: str = "tomaarsen/Qwen3-Reranker-0.6B-seq-cls"
+
+def require_env(key: str) -> str:
+    """Resolve a required environment variable lazily or fail fast (env_policy)."""
+    val = os.getenv(key, "").strip().strip('"').strip("'")
+    if not val:
+        raise RerankerUnavailableError(
+            f"Required environment variable '{key}' is not set. Configure it in `.env`."
+        )
+    return val
+
+
+DEFAULT_RERANKER_MODEL: str = os.getenv("RERANKER_MODEL", "").strip().strip('"').strip("'")
+QWEN3_SEQ_CLS_RERANKER_MODEL: str = os.getenv("QWEN3_RERANKER_MODEL", "").strip().strip('"').strip("'")
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 _reranker_instance: Optional[RerankerPort] = None
@@ -50,9 +69,7 @@ def reset_reranker_cache() -> None:
 def _get_reranker_model_name(model_name: Optional[str] = None) -> str:
     if model_name and str(model_name).strip():
         return str(model_name).strip()
-    raw = os.getenv("RERANKER_MODEL", DEFAULT_RERANKER_MODEL)
-    cleaned = str(raw or "").strip().strip('"').strip("'")
-    return cleaned or DEFAULT_RERANKER_MODEL
+    return require_env("RERANKER_MODEL")
 
 
 def _is_reranker_mock_enabled(allow_mock: Optional[bool] = None) -> bool:

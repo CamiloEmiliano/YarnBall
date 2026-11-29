@@ -73,7 +73,7 @@ class ModelResponse(BaseModel):
     error: Optional[str] = None
 
 
-DEFAULT_MODEL_TAG = "yarnball-qwen:7b"
+DEFAULT_MODEL_TAG = os.getenv("YARNBALL_MODEL_TAG", "").strip().strip('"').strip("'")
 
 
 def resolve_ollama_urls(ollama_url: Optional[str] = None) -> Tuple[str, str]:

@@ -32,7 +32,7 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_MODEL = "qwen3-embedding:0.6b"
+_DEFAULT_MODEL = os.getenv("EMBEDDER_MODEL", "").strip().strip('"').strip("'")
 _DEFAULT_EMBEDDING_DIM = 1024
 _MIN_NORM_SQ = 1e-8
 

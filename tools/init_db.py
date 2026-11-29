@@ -76,12 +76,16 @@ def get_dsn(db_name: str = "postgres") -> str:
     Docker service name ``postgres`` is mapped to ``localhost`` so that unit
     tests receive the expected connection string.
     """
-    user = os.getenv("POSTGRES_USER", "postgres")
-    password = os.getenv("POSTGRES_PASSWORD", "postgres")
-    host = os.getenv("POSTGRES_HOST", "postgres")
+    user = os.getenv("POSTGRES_USER", "").strip()
+    password = os.getenv("POSTGRES_PASSWORD", "").strip()
+    host = os.getenv("POSTGRES_HOST", "").strip()
+    if not host:
+        raise RuntimeError("Required environment variable 'POSTGRES_HOST' is not set.")
     if host == "postgres" and not os.path.exists("/.dockerenv"):
         host = "localhost"
-    port = os.getenv("POSTGRES_PORT", "5432")
+    port = os.getenv("POSTGRES_PORT", "").strip()
+    if not port:
+        raise RuntimeError("Required environment variable 'POSTGRES_PORT' is not set.")
     return f"postgresql://{user}:{password}@{host}:{port}/{db_name}"
 
 def _connect_db(db_name: str):
@@ -91,10 +95,10 @@ def _connect_db(db_name: str):
         return psycopg2.connect(dsn)
     except Exception as primary_exc:
         host_port = os.getenv("POSTGRES_HOST_PORT")
-        if host_port and host_port != os.getenv("POSTGRES_PORT", "5432"):
-            user = os.getenv("POSTGRES_USER", "postgres")
-            password = os.getenv("POSTGRES_PASSWORD", "postgres")
-            host = os.getenv("POSTGRES_HOST", "localhost")
+        if host_port and host_port != os.getenv("POSTGRES_PORT", "").strip():
+            user = os.getenv("POSTGRES_USER", "").strip()
+            password = os.getenv("POSTGRES_PASSWORD", "").strip()
+            host = os.getenv("POSTGRES_HOST", "").strip()
             if host == "postgres":
                 host = "localhost"
             alt_dsn = f"postgresql://{user}:{password}@{host}:{host_port}/{db_name}"
@@ -555,7 +559,7 @@ if __name__ == "__main__":
     if env_path.is_file():
         load_dotenv(dotenv_path=env_path)
 
-    db_name = os.getenv("FINANCIAL_RAG_DB", "financial_rag")
+    db_name = os.environ["FINANCIAL_RAG_DB"]
     ensure_database(db_name)
     create_queue_table(db_name)
     logger.info("Database initialisation complete")

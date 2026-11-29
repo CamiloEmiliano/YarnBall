@@ -128,7 +128,9 @@ def get_memgraph_driver(
             "Install `neo4j` or explicitly set YARNBALL_GRAPH_MOCK=1 for offline tests."
         )
 
-    host = os.getenv("MEMGRAPH_HOST", "localhost")
+    host = os.getenv("MEMGRAPH_HOST", "").strip()
+    if not host:
+        raise GraphStoreUnavailableError("Required environment variable 'MEMGRAPH_HOST' is not set.")
     # In local development outside Docker, adjust 'memgraph' host to localhost if needed
     if host == "memgraph" and not os.path.exists("/.dockerenv"):
         import socket
@@ -139,7 +141,9 @@ def get_memgraph_driver(
         except Exception:
             host = "localhost"
 
-    port = os.getenv("MEMGRAPH_PORT", "7687")
+    port = os.getenv("MEMGRAPH_PORT", "").strip()
+    if not port:
+        raise GraphStoreUnavailableError("Required environment variable 'MEMGRAPH_PORT' is not set.")
     target_uri = uri or f"bolt://{host}:{port}"
 
     user = os.getenv("MEMGRAPH_USER", "")

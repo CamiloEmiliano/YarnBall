@@ -132,7 +132,7 @@ def is_domain_blacklisted(domain: str, conn=None, cooldown_minutes: int = 60) ->
         if _connect_db is None:
             return False
         try:
-            conn = _connect_db(os.getenv("FINANCIAL_RAG_DB", "financial_rag"))
+            conn = _connect_db(os.environ["FINANCIAL_RAG_DB"])
             close_after = True
         except Exception as exc:
             logger.warning(f"DB connection failed while checking domain {domain}: {exc}")
@@ -174,7 +174,7 @@ def record_domain_success(domain: str, conn=None) -> None:
     close_after = False
     if conn is None:
         try:
-            conn = _connect_db(os.getenv("FINANCIAL_RAG_DB", "financial_rag"))
+            conn = _connect_db(os.environ["FINANCIAL_RAG_DB"])
             close_after = True
         except Exception:
             return
@@ -205,7 +205,7 @@ def record_domain_failure(domain: str, failure_threshold: int = 3, conn=None) ->
     close_after = False
     if conn is None:
         try:
-            conn = _connect_db(os.getenv("FINANCIAL_RAG_DB", "financial_rag"))
+            conn = _connect_db(os.environ["FINANCIAL_RAG_DB"])
             close_after = True
         except Exception:
             return

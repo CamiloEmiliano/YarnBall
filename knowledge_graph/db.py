@@ -86,19 +86,25 @@ class _MockConnection:
 
 def _build_dsn(database: Optional[str] = None) -> str:
     """Construct a clean DSN for PostgreSQL, respecting custom database names."""
-    target_db = database or os.getenv("FINANCIAL_RAG_DB", "financial_rag")
+    target_db = database or os.getenv("FINANCIAL_RAG_DB", "").strip()
+    if not target_db:
+        raise RuntimeError("Required environment variable 'FINANCIAL_RAG_DB' is not set.")
     url = os.getenv("POSTGRES_URL")
     if url:
         parsed = urlparse(url)
         new_path = f"/{target_db}"
         return urlunparse(parsed._replace(path=new_path))
 
-    user = os.getenv("POSTGRES_USER", "postgres")
-    password = os.getenv("POSTGRES_PASSWORD", "postgres")
-    host = os.getenv("POSTGRES_HOST", "localhost")
+    user = os.getenv("POSTGRES_USER", "").strip()
+    password = os.getenv("POSTGRES_PASSWORD", "").strip()
+    host = os.getenv("POSTGRES_HOST", "").strip()
+    if not host:
+        raise RuntimeError("Required environment variable 'POSTGRES_HOST' is not set.")
     if host == "postgres" and not os.path.exists("/.dockerenv"):
         host = "localhost"
-    port = os.getenv("POSTGRES_PORT", "5432")
+    port = os.getenv("POSTGRES_PORT", "").strip()
+    if not port:
+        raise RuntimeError("Required environment variable 'POSTGRES_PORT' is not set.")
     return f"postgresql://{user}:{password}@{host}:{port}/{target_db}"
 
 
@@ -109,7 +115,11 @@ def pg_connection(database: Optional[str] = None, *, allow_mock: bool = False) -
     Returns `_MockConnection` strictly when `YARNBALL_PG_MOCK=1` or `allow_mock=True`.
     """
     mock_allowed = allow_mock or is_pg_mock_enabled()
-    target_db = database or os.getenv("FINANCIAL_RAG_DB") or "financial_rag"
+    target_db = database or os.getenv("FINANCIAL_RAG_DB", "").strip()
+    if not target_db and not mock_allowed:
+        raise DocumentStoreUnavailableError(
+            "Required environment variable 'FINANCIAL_RAG_DB' is not set."
+        )
     last_exc: Optional[Exception] = None
 
     try:

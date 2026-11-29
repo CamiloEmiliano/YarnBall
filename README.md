@@ -63,7 +63,7 @@ python -m venv .venv
 ### 3. Full Deployable Stack (PostgreSQL + Ephemeral Memgraph + Kafka + Retrieval API)
 
 ```bash
-cp .env.example .env
+# Provision your local `.env` out-of-band before starting the stack
 docker compose up --build -d
 
 # Check deep readiness across Postgres, schema metadata, Memgraph hydration, embedder & Ollama

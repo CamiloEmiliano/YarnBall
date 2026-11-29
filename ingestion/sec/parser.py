@@ -355,7 +355,9 @@ def sync_sec_companies_from_sec(pg_conn, sp500_tickers: Optional[List[str]] = No
     """Fetch official SEC company_tickers.json and sync into `sec_companies` table."""
     import httpx
 
-    user_agent = os.getenv("SEC_EDGAR_USER_AGENT", "YarnBallResearch admin@yarnball.org")
+    user_agent = os.getenv("SEC_EDGAR_USER_AGENT", "").strip().strip('"').strip("'")
+    if not user_agent:
+        raise RuntimeError("Required environment variable 'SEC_EDGAR_USER_AGENT' is not set.")
     headers = {"User-Agent": user_agent}
 
     url = "https://www.sec.gov/files/company_tickers.json"
@@ -487,7 +489,7 @@ def should_glean_chunk(
 ) -> bool:
     """Determine whether a chunk qualifies for targeted 1-pass gleaning (ADR-00035 / ADR-00046)."""
     if enabled is None:
-        env_val = os.getenv("ENABLE_TARGETED_GLEANING", "1").strip().lower()
+        env_val = os.getenv("ENABLE_TARGETED_GLEANING", "").strip().lower()
         is_enabled = env_val not in ("0", "false", "no", "off")
     else:
         is_enabled = bool(enabled)

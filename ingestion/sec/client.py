@@ -317,9 +317,7 @@ class EdgarClient:
     """Wrapper around `edgartools` with error handling, rate limiting, and section extraction."""
 
     def __init__(self, user_agent: Optional[str] = None):
-        self.user_agent = user_agent or os.getenv(
-            "SEC_EDGAR_USER_AGENT", "YarnBallResearch admin@yarnball.org"
-        )
+        self.user_agent = user_agent or os.getenv("SEC_EDGAR_USER_AGENT", "").strip().strip('"').strip("'")
         if EDGAR_AVAILABLE and self.user_agent:
             try:
                 set_identity(self.user_agent)

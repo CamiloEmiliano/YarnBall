@@ -420,7 +420,7 @@ class SP500UniverseManager:
 def main() -> None:
     parser = argparse.ArgumentParser(description="S&P 500 Historical Constituent Universe Manager")
     parser.add_argument("--sync", action="store_true", help="Sync S&P 500 constituents to PostgreSQL")
-    parser.add_argument("--db", default=os.getenv("FINANCIAL_RAG_DB", "financial_rag"), help="PostgreSQL database name")
+    parser.add_argument("--db", default=os.getenv("FINANCIAL_RAG_DB", ""), help="PostgreSQL database name")
     parser.add_argument("--date", help="Query constituents active at point-in-time date (YYYY-MM-DD)")
     parser.add_argument("--sector", help="Filter constituents by GICS Sector")
     parser.add_argument("--check", help="Check if ticker or CIK is in S&P 500")

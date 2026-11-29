@@ -22,9 +22,7 @@ from .db import pg_connection
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SNAPSHOT_BASE_DIR = Path(
-    os.getenv("SNAPSHOT_DIR", "data/snapshots")
-)
+DEFAULT_SNAPSHOT_BASE_DIR = Path(os.getenv("SNAPSHOT_DIR", "").strip())
 
 
 class SnapshotManager:
