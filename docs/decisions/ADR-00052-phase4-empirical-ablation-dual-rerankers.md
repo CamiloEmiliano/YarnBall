@@ -3,9 +3,9 @@
 - **ADR ID**: ADR-00052
 - **Filename**: `ADR-00052-phase4-empirical-ablation-dual-rerankers.md`
 - **Date**: 2026-11-29 03:11 UTC
-- **Status**: PROPOSED
+- **Status**: ACCEPTED
 - **Target Subsystem**: `knowledge_graph` / `embedding` / `tools` / `tests` / `docs`
-- **Linked Commits**: Pending acceptance
+- **Linked Commits**: [`fa8c02a`](../../embedding/reranker.py), [`fa8c02a`](../../knowledge_graph/ablation.py), [`fa8c02a`](../../tools/eval_kg_form_ablation.py), [`fa8c02a`](../../tools/build_phase4_ablation_snapshot.py), [`fa8c02a`](../../tests/tools/test_phase4_ablation_cohort_adr00052.py)
 
 ---
 
