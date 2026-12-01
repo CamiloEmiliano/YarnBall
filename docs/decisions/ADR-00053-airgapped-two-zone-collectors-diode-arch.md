@@ -1,0 +1,191 @@
+# ADR-00053: Air-Gapped Two-Zone Architecture, Standalone `collectors` Ingress & Encrypted Core Boundary
+
+- **ADR ID**: ADR-00053
+- **Filename**: `ADR-00053-airgapped-two-zone-collectors-diode-arch.md`
+- **Date**: 2026-12-01 08:43 UTC
+- **Status**: PROPOSED
+- **Target Subsystem**: `docker` / `ingestion` / `streaming` / `embedding` / `explorer` / `sft_pipeline` / `docs`
+- **Linked Commits**: Pending acceptance
+
+---
+
+## 1. Context & Problem Statement
+
+YarnBall is evolving from a local single-user research prototype into an architecture capable of supporting **external/multi-tenant client deployments**, a **private next-generation upgraded + RLAIF model (v2)**, and **shared multi-project public market data infrastructure** (including ~12 GB/day IEX TOPS historical PCAP feeds).
+
+Inspecting the current deployment topology and package graph surfaces four concrete structural leaks that violate an **air-gapped sensitive core** security posture:
+
+1. **Flat Network Topology & Over-Privileged Containers ([`docker-compose.yml`](../../docker-compose.yml))**:
+   - No Docker `networks:` isolation exists; `postgres`, `memgraph`, `memgraph_lab`, `kafka`, `stream_consumer`, `memgraph_consumer`, `retriever`, and `finnhub_scheduler` all share one default bridge with unrestricted outbound internet egress.
+   - Every container mounts the monolithic `env_file: .env`, exposing external vendor tokens (`FINNHUB_API_KEY`, remote GPU/Hub tokens) to internal serving services and exposing internal database credentials (`POSTGRES_PASSWORD`, `MEMGRAPH_PASSWORD`) to the internet-facing `finnhub_scheduler`.
+   - `finnhub_scheduler` depends directly on `postgres` instead of publishing strictly to an ingress boundary.
+   - Service ports (`postgres`, `memgraph`, `memgraph_lab`, `kafka`, `retriever`) bind `0.0.0.0` instead of `127.0.0.1` or internal-only sockets.
+2. **Tangled Zone A (Internet Fetching) and Zone B (Core Processing) inside `ingestion/`**:
+   - Pure public HTTP fetchers ([`ingestion/sec/client.py`](../../ingestion/sec/client.py), [`ingestion/sec/canon.py`](../../ingestion/sec/canon.py), [`ingestion/market/harvester.py`](../../ingestion/market/harvester.py), [`ingestion/news/client.py`](../../ingestion/news/client.py)) live alongside sensitive core processors: [`ingestion/sec/harvester.py`](../../ingestion/sec/harvester.py) imports 11 internal core modules (`contagion`, `embedding`, `knowledge_graph.*`, `ontology.*`, `retrieval.temporal`), while [`ingestion/sec/parser.py`](../../ingestion/sec/parser.py), [`ingestion/news/harvester.py`](../../ingestion/news/harvester.py), and [`ingestion/news/parser.py`](../../ingestion/news/parser.py) write directly to PostgreSQL, entity resolution, and the quarantine queue.
+3. **Runtime ML Libraries Capable of Silent Outbound Egress**:
+   - As verified during [`ADR-00052`](ADR-00052-phase4-empirical-ablation-dual-rerankers.md) testing, `sentence-transformers` / `huggingface_hub` will silently issue outbound HTTPS requests to `huggingface.co` unless `local_files_only=True` and `HF_HUB_OFFLINE=1` are enforced both in code and at the container boundary.
+4. **No High-Throughput Strategy for ~12 GB/Day IEX TOPS HIST PCAP Feeds**:
+   - Consuming IEX TOPS historical PCAP dumps (~12 GB/trading day raw, ~3 TB/year) in pure Python or retaining uncompressed PCAPs on disk is operationally intractable, yet structured IEX tick/quote/halt data is required both by YarnBall and by separate quantitative projects.
+
+---
+
+## 2. Decision Drivers, Threat Model & Crown-Jewel Classification
+
+A security architecture requires classifying what must remain air-gapped vs. what is public or intentionally transparent:
+
+1. **Tier 1 — Hard Secrets (Must Never Leave Zone B / Never Leak)**:
+   - **Client queries, watchlists, alert thresholds, and private overlays**: In institutional finance, query patterns and custom supplier overlays constitute proprietary trading/risk intent.
+   - **Infrastructure credentials & vendor keys**: Scoped strictly to the zone that requires them; zero literal defaults in tracked code ([`.agents/rules/env_policy.md`](../../.agents/rules/env_policy.md)).
+   - **Private v2 model weights & RLAIF corpora**: While v1 (`yarnball-qwen:7b`) is already public and treated as an open reference baseline, the upcoming upgraded + RLAIF v2 weights, preference pairs, judge rubrics, and quarantine-mined hard negatives must remain strictly private from day one.
+2. **Tier 2 — Commercial IP (Server-Side / Encrypted Repository)**:
+   - The resolved cross-filing Knowledge Graph (`kg_nodes`, `kg_edges`, Parquet snapshots, XBRL DIO priors), extraction prompts, Tier-4 ontology guardrails, disruption gating rules, and calibrated contagion decay parameters ([`ADR-00038`](ADR-00038-event-study-backtest-and-signal-decay---.md)).
+   - Source code, filenames, directory structure, and commit history of the core engine (observable as an existing remote repository, yet cryptographically useless without the decryption key).
+3. **Tier 3 — Intentional Transparency (Enterprise Buyer Requirements)**:
+   - **Evidence provenance to authorized clients**: Exact SEC accession numbers, filing dates, form types, verbatim chunk spans ([`ADR-00035`](ADR-00035-text-unit-chunk-layer-and-evidence-links.md)), and point-in-time `as_of` guarantees ([`ADR-00033`](ADR-00033-bitemporal-pit-contract-for-read-paths--.md)).
+   - **Zero-egress privacy posture**: Zero third-party LLM API calls, zero outbound inference egress, and zero-CDN UI ([`ADR-00018`](ADR-00018-workbench-ui-shell-and-8k-audit-view----.md)).
+4. **Broad-Universe Collection Invariant (Zero Query Leakage Across Zones)**:
+   - Zone A subscribes to the **broad public universe** (S&P 500 + Tier-1 foreign counterparties + market/sector benchmark ETFs) so Zone A never learns which specific issuers or counterparties any Zone B client is monitoring.
+5. **Data-Source Governance**:
+   - Finnhub remains strictly reserved for live production streaming; historical grounding uses SEC EDGAR, IEX TOPS HIST, FNSPID/8-K archives, and `yfinance` / SIP reference bars ([`.agents/rules/data_sources.md`](../../.agents/rules/data_sources.md)).
+
+---
+
+## 3. Considered Alternatives & Rejection Rationale
+
+- **Alternative A: Keep everything in one monolithic repository and one flat Docker network.** Rejected. Prevents sharing the public IEX/SEC/news ingestion engine cleanly across other projects, leaves internet-facing collectors co-located with core DB credentials and proprietary contagion/RLAIF code, and creates wide blast radius on any collector dependency compromise.
+- **Alternative B: Use `git-crypt` per-file encryption on the existing repository.** Rejected. `git-crypt` leaves filenames, directory trees, file sizes, timestamps, and commit messages in plaintext on GitHub, and relies on error-prone `.gitattributes` matching where a single omitted path leaks permanently.
+- **Alternative C: Parse ~12 GB/day IEX TOPS HIST PCAP files in pure Python and retain raw PCAPs.** Rejected. Pure Python packet parsing takes ~30–60 minutes per trading day, and multi-year raw PCAP retention consumes multi-terabyte storage for redundant wire-protocol overhead.
+- **Alternative D: Use IEX Cloud REST API (`cloud.iexapis.com`).** Rejected. IEX Cloud permanently shut down on August 31, 2024; IEX TOPS data is consumed directly from the IEX HIST PCAP archive (with optional provider-agnostic adapters for live feeds such as Alpaca `feed=iex` or Databento later).
+
+---
+
+## 4. Decision Outcome
+
+### 4.1 Two-Zone + One-Way Data Diode Topology
+
+Separate YarnBall cleanly into an internet-facing public collection zone (**Zone A: `collectors`**) and a strictly air-gapped reasoning/storage zone (**Zone B: `yarnball-core`**) joined only by a narrow, schema-validated one-way ingress boundary:
+
+```mermaid
+%%{init: {"flowchart": {"htmlLabels": false, "wrappingWidth": 520, "padding": 22, "rankSpacing": 44, "nodeSpacing": 28, "subGraphTitleMargin": {"top": 12, "bottom": 28}}}}%%
+flowchart TD
+    subgraph ZoneA["Zone A: collectors (net_egress)"]
+        direction TB
+        A_Fetch["SEC, News + Model Fetchers"]
+        A_IEX["IEX TOPS Parser + Market Lake"]
+        A_Buf["Ingress Buffer: Kafka + Staged Volumes"]
+        A_Fetch --> A_Buf
+        A_IEX --> A_Buf
+    end
+
+    subgraph ZoneB["Zone B: yarnball-core (internal)"]
+        direction TB
+        B_Text["Text Write: Chunk, Extract, Embed"]
+        B_Gate["Tier-4 Ontology Gate"]
+        B_Quar["Quarantine + v2 RLAIF Loop"]
+        B_Num["Numeric Write: IEX Bars + XBRL"]
+        B_Stores["Core Storage: Postgres, Memgraph, Parquet"]
+        B_Over["Tenant Private Overlays"]
+        B_Ret["Hybrid Retrieval + Local Reranker"]
+        B_Synth["Contagion Engine + Ollama Synthesis"]
+        B_API["Client API + Zero-CDN Workbench"]
+
+        B_Text --> B_Gate
+        B_Gate -->|"Pass"| B_Stores
+        B_Gate -->|"Reject"| B_Quar
+        B_Num --> B_Stores
+        B_Stores --> B_Ret
+        B_Over --> B_Ret
+        B_Ret --> B_Synth
+        B_Synth --> B_API
+    end
+
+    ZoneA -->|"One-Way Diode (Consume / Read-Only)"| ZoneB
+```
+
+### 4.2 Two-Repository & `git-remote-gcrypt` Strategy
+
+1. **Standalone Public Repository — `collectors` (Zone A)**:
+   - Named `collectors` (intentionally independent of YarnBall branding) to serve as reusable public regulatory, financial news, and market-microstructure collection infrastructure across YarnBall and other quantitative projects.
+   - Contains **zero** LLM prompts, ontology guardrails, contagion algebra, PostgreSQL/Memgraph drivers, model weights, or tenant logic.
+   - Hosted as a standard plaintext Git repository.
+2. **Encrypted Core Repository — `yarnball-core` (Zone B)**:
+   - Initialized as a fresh repository pushed exclusively through **`git-remote-gcrypt`** (`gcrypt::...`) from commit 1.
+   - Publicly observable as an active repository on GitHub, while the entire Git object store (source code, filenames, directory structure, and commit messages) is stored remotely as opaque GPG-encrypted packfiles.
+   - GPG private decryption keys must be backed up offline (hardware key + offline cold backup); remote history cannot be recovered if keys are lost.
+3. **v1 Open Baseline Freeze (`graphrag_finance`)**:
+   - The current `graphrag_finance` repository remains the visible v1 historical archive (`yarnball-qwen:7b` open baseline) frozen after completing in-repo Zone A/B decoupling and the [`ADR-00052`](ADR-00052-phase4-empirical-ablation-dual-rerankers.md) empirical sweep. Active v2 RLAIF and client-serving development proceeds strictly in `yarnball-core`.
+
+### 4.3 Versioned Raw Staging Envelope Contracts (3 Public Streams)
+
+Zone B (`yarnball-core`) consumes **only** versioned, SHA-256-verified contracts emitted by `collectors`:
+
+1. **Stream 1 — Regulatory Disclosures (`sec`)**:
+   - Extends [`ADR-00027`](ADR-00027-canonical-staged-8k-envelope-and-catalog.md) staged envelopes (`staging_drop/sec/` for batch 10-K/10-Q/20-F/40-F/DEF 14A/SD/exhibits and Kafka `sec_filings_raw` for live 8-K/6-K/Form 4) with mandatory fields: `schema_version`, `accession_number`, `cik`, `ticker`, `form_type`, `filing_date`, `accepted_at_utc`, `sha256`, `raw_sections`, and `exhibits`.
+2. **Stream 2 — Financial News (`news`)**:
+   - Kafka `financial_news_raw` (Finnhub live streaming in production; FNSPID/8-K batch archives for historical runs) emitting canonical JSON envelopes with `schema_version`, `source_provider`, `published_at_utc`, `ingested_at_utc`, `tickers`, `headline`, `body`, and `source_hash`.
+3. **Stream 3 — IEX TOPS 1.6 Market Data (`market`)**:
+   - **Zero-Raw-Retention Streaming Pipeline**: For each trading day in IEX's HIST catalog (`YYYYMMDD_IEXTP1_TOPS1.6.pcap.gz`, ~12 GB uncompressed), `collectors` downloads the archive, streams decompression directly into a **compiled native parser (Rust or C++)** targeting `<256 MB` RAM and ~10–30 s/day throughput, verifies row counts and SHA-256 checksums, and deletes the raw `.pcap.gz` immediately so temporary disk usage stays bounded at 1–2 trading days.
+   - **Single-Pass Two-Tier Parquet Output**:
+     - **Shared Market Lake (Zone A — for multi-project quant/microstructure consumers)**:
+       - `market_lake/iex_tops/trades/date=YYYY-MM-DD.parquet` (`Trade Report` `0x54`, `Official Price` `0x58`, `Trade Break` `0x42`).
+       - `market_lake/iex_tops/quotes/date=YYYY-MM-DD.parquet` (`Quote Update` `0x51`, sorted by `(symbol, ts_ns)` with Zstd + dictionary/delta encoding, ~15–30× reduction vs. raw PCAP).
+       - `market_lake/iex_tops/status/date=YYYY-MM-DD.parquet` (`Security Directory` `0x44`, `Trading Status` `0x48` halts & LULD pauses).
+     - **YarnBall Diode Output (`staging_drop/market/` & Kafka `market_bars_raw`, ~1–5 MB/day)**:
+       - `bars_1m/date=YYYY-MM-DD.parquet` and `bars_1d/year=YYYY.parquet` carrying canonical fields: `(symbol, ts_utc, open, high, low, close, volume, vwap, trade_count, twap_bid, twap_ask, mean_spread_bps, halt_count, feed_venue, adjustment_basis, ingested_at_utc, schema_version)`.
+       - Bars are stored **unadjusted** (`adjustment_basis="unadjusted"`) and paired with [`ADR-00039`](ADR-00039-sp500-pit-stock-split-corporate-actions-.md) split factors inside Zone B to prevent look-ahead bias in [`ADR-00038`](ADR-00038-event-study-backtest-and-signal-decay---.md) CAR calculations.
+       - Exchange-timestamped halts (`Trading Status` `0x48`) provide an objective market-microstructure cross-check against Form 8-K disruption timestamps.
+   - **Idempotent Watermark Ledger**: A lightweight SQLite manifest (`iex_ingest_manifest.sqlite`) tracks `(trade_date, protocol_version, status, raw_bytes, trades_rows, quotes_rows, sha256, completed_at)` for resumable multi-year backfills.
+   - **Zone B Storage Placement**: Market bars persist in PostgreSQL (optionally TimescaleDB hypertables) / Parquet — **never** as raw time-series nodes in ephemeral Memgraph ([`ADR-00036`](ADR-00036-fail-fast-infra-and-deployable-topology-.md)). Only derived event-study anomalies attach to `:Event` nodes.
+
+### 4.4 Environment Scoping, Docker Air-Gap & ML Offline Enforcement
+
+1. **Zone-Scoped Environment Files (No Shared Monolithic `.env`)**:
+   - **`.env.ingest` (Zone A only)**: `FINNHUB_API_KEY`, `FINNHUB_TICKERS`, `SEC_EDGAR_USER_AGENT`, `EDGAR_LOCAL_DATA_DIR`, `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_TOPIC`, `IEX_HIST_*`, and optional `HF_TOKEN` for offline model staging. Zero database passwords or internal model tags.
+   - **`.env.core` (Zone B only)**: `POSTGRES_*`, `MEMGRAPH_*`, `MEMGRAPH_EVENT_TTL_DAYS`, `OLLAMA_API_BASE`, `YARNBALL_MODEL_TAG`, `EMBEDDER_MODEL`, `EMBEDDING_DIM`, `RERANKER_MODEL`, `SNAPSHOT_DIR`, `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `HF_HUB_DISABLE_TELEMETRY=1`. Zero external data-vendor API keys.
+2. **Docker Network & Port Hardening ([`docker-compose.yml`](../../docker-compose.yml))**:
+   - Define explicit networks: `net_egress` (outbound HTTPS allowed for Zone A collectors) and `net_core` (`internal: true`, zero default gateway / zero outbound internet for Zone B services).
+   - Bridge only the narrow diode (`kafka` dual-homed with segregated ingress/consumer listeners; `staging_drop` and `models_cache` mounted `rw` in Zone A and `ro` in Zone B).
+   - Decouple `finnhub_scheduler` from PostgreSQL (remove `depends_on: postgres` and all `POSTGRES_*` env vars).
+   - Bind host-exposed local dev/API ports strictly to `127.0.0.1:...` rather than wildcard `0.0.0.0`.
+   - Reach Ollama from `net_core` either by running Ollama inside `net_core` with NVIDIA GPU passthrough + read-only `models_cache` volume (preferred true air-gap) or via a narrow host Unix socket proxy.
+3. **Zero Outbound Hub Calls in Zone B Runtime**:
+   - Enforce `local_files_only=True` in [`embedding/reranker.py`](../../embedding/reranker.py) and [`embedding/embedder.py`](../../embedding/embedder.py) whenever `HF_HUB_OFFLINE=1` is set.
+   - **Synergy with [`ADR-00052`](ADR-00052-phase4-empirical-ablation-dual-rerankers.md)**: If `E1`/`E2` (`qwen3-embedding:0.6b`/`4b`) matches `E3a` empirically, Zone B stays 100% Ollama-native; if `E3a` (`BAAI/bge-reranker-v2-m3`) wins Gate 1, Zone A pre-exports an **INT8 ONNX** artifact into `models_cache/` so Zone B runs pure `onnxruntime` with zero `huggingface_hub` network code and lower CPU latency.
+
+### 4.5 Multi-Tenant Isolation & Private v2 RLAIF Boundaries
+
+1. **Shared Public KG vs. `TENANT_PRIVATE_OVERLAY`**:
+   - Separate the immutable shared public SEC Knowledge Graph from per-tenant private overlays (client watchlists, private supplier contracts, custom inventory buffers, query audit logs), encrypted per tenant inside Zone B and never merged back into shared state.
+2. **API Surface Segregation**:
+   - Separate internal ops/dev endpoints (such as `/api/catalog` exposing local paths and embedder model identifiers in [`explorer/workbench_api.py`](../../explorer/workbench_api.py)) from client-facing API endpoints.
+   - Client-facing routes return bounded subgraphs (`max_hops` / node caps to prevent bulk KG scraping) and full SEC provenance citations while stripping internal model names, hostnames, and filesystem paths.
+3. **Zone B RLAIF Feedback Flywheel**:
+   - Generate v2 preference pairs offline inside Zone B using verifiable deterministic signals (Tier-4 ontology gate, quarantine queue [`ADR-00029`](ADR-00029-structured-llm-extraction-and-quarantine.md), chunk-citation audits [`ADR-00035`](ADR-00035-text-unit-chunk-layer-and-evidence-links.md), and [`ADR-00038`](ADR-00038-event-study-backtest-and-signal-decay---.md) event-study outcomes).
+   - If v2 training bursts to remote GPUs, only public-SEC-derived synthetic pairs leave Zone B (never client queries or private tenant overlays), and trained weights return through `models_cache/`.
+
+---
+
+## 5. Phased Migration & Verification Plan
+
+Execution strictly follows single-phase human-gated progression ([`.agents/rules/workflow.md`](../../.agents/rules/workflow.md)):
+
+- **Phase 5a — In-Repo Zone A / Zone B Decoupling & Envelope Contracts**:
+  - Define versioned `sec`, `news`, and `market` staging envelope schemas + SHA-256 manifest helpers.
+  - Separate pure Zone A fetchers from Zone B processors currently co-located in `ingestion/`, decouple `finnhub_scheduler` from PostgreSQL, and add a `pytest` import-isolation invariant blocking any Zone A module from importing Zone B packages.
+- **Phase 5b — Docker Air-Gap & Scoped Env Hardening**:
+  - Refactor [`docker-compose.yml`](../../docker-compose.yml) to `net_egress` / `net_core (internal: true)`, split `.env.ingest` / `.env.core`, restrict port bindings to `127.0.0.1`, enforce `local_files_only=True` under `HF_HUB_OFFLINE=1`, and verify Zone B containers fail outbound DNS/HTTPS probes while serving local inference and retrieval cleanly.
+- **Phase 5c — Standalone `collectors` Repository & IEX TOPS Streaming Engine**:
+  - Extract decoupled Zone A modules into the standalone `collectors` repository.
+  - Implement the compiled native IEX TOPS 1.6 streaming parser (zero-raw-retention PCAP -> Zstd two-tier Parquet lake + SQLite backfill ledger) and verify deterministic output against sample IEX HIST PCAPs.
+- **Phase 5d — `yarnball-core` Cutover via `git-remote-gcrypt` & v2 / Multi-Tenant Hardening**:
+  - After reviewing [`ADR-00052`](ADR-00052-phase4-empirical-ablation-dual-rerankers.md) empirical results, freeze `graphrag_finance` at the v1 milestone and initialize `yarnball-core` on `git-remote-gcrypt` from commit 1.
+  - Implement client vs. admin API route scrubbing, `TENANT_PRIVATE_OVERLAY` isolation, and the private v2 RLAIF data pipeline.
+
+---
+
+## 6. Consequences & Risks
+
+- **Operational overhead of `git-remote-gcrypt`**: Disables GitHub web code browsing, PR diff UI, and GitHub Actions on `yarnball-core`, and makes offline GPG key management mission-critical. Mitigated by keeping `collectors` as a plain public repo and maintaining redundant offline GPG key backups.
+- **IEX volume representativeness (~3–5% of US equity volume)**: IEX TOPS prices track large-cap NBBO well, but raw IEX share volume understates consolidated market volume and thinner issuers may exhibit sparse minute bars. Mitigated by recording `feed_venue="iex_tops"` on every bar and keeping the `MarketBarEnvelope` provider-agnostic so consolidated SIP or `yfinance` historical bars remain drop-in compatible.
+- **Schema drift across two repositories**: Splitting `collectors` and `yarnball-core` introduces a cross-repo contract boundary. Mitigated by explicit `schema_version` fields on every diode envelope and contract-compatibility tests in both repos.
+- **Prompt injection via untrusted Zone A text**: External 8-Ks and news headlines still cross into Zone B's LLM. Mitigated by zero outbound egress and zero external tool execution inside Zone B (preventing exfiltration) combined with Tier-4 ontology guardrails and quarantine gating (preventing graph poisoning).
