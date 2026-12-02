@@ -167,16 +167,22 @@ Zone B (`yarnball-core`) consumes **only** versioned, SHA-256-verified contracts
 
 ## 5. Phased Migration & Verification Plan
 
-Execution strictly follows single-phase human-gated progression ([`.agents/rules/workflow.md`](../../.agents/rules/workflow.md)):
+Execution strictly follows single-phase human-gated progression ([`.agents/rules/workflow.md`](../../.agents/rules/workflow.md)) using a **Strangler Fig** cadence across the two repositories: each public stream is built, verified, and `ACCEPTED` in standalone `collectors` first, and then duplicated Zone A fetchers are rewired and deleted from `graphrag_finance` in bite-sized commits while `ADR-00053` remains `PROPOSED` until full two-zone separation is verified.
 
-- **Phase 5a — In-Repo Zone A / Zone B Decoupling & Envelope Contracts**:
-  - Define versioned `sec`, `news`, and `market` staging envelope schemas + SHA-256 manifest helpers.
-  - Separate pure Zone A fetchers from Zone B processors currently co-located in `ingestion/`, decouple `finnhub_scheduler` from PostgreSQL, and add a `pytest` import-isolation invariant blocking any Zone A module from importing Zone B packages.
+- **Phase 5a — Stream-by-Stream Zone A / Zone B Cutover (`graphrag_finance` onto `collectors`)**:
+  - **Phase 5a-sec — SEC Zone-B Diode Cutover & Outbound EDGAR Removal** *(unblocked by `collectors` `ADR-00003` & `ADR-00004`)*:
+    - **Stage `5a-sec-1` (`collectors` Dependency & `canon.py` Overlay)**: Declare `collectors` in [`pyproject.toml`](../../pyproject.toml) (installed editable in local `.venv` for development) and refactor [`ingestion/sec/canon.py`](../../ingestion/sec/canon.py) to import universal SEC regulatory taxonomy (`SECFormType`, `SECFormCategory`, `SECForm8KItem`, `normalize_form_type`, structural section patterns) from `collectors.sec.canon`, keeping only YarnBall's Zone B policy overlay (`SECGraphLayer`, `base_confidence`, `allow_contract_termination`, `high_signal_gleaning`) locally.
+    - **Stage `5a-sec-2` (Zone B SEC Diode Reader & Offline JSON Loaders)**: Add `ingestion/sec/diode_reader.py` verifying `StagingManifest` + `SecFilingEnvelope` + $>100\text{ KiB}$ sidecar exhibits from `staging_drop/sec/` and applying YarnBall's Zone B `50_000`-char context windowing; convert `fetch_companyfacts_json` in [`ingestion/sec/xbrl.py`](../../ingestion/sec/xbrl.py) and `sync_sec_companies_from_sec` in [`ingestion/sec/parser.py`](../../ingestion/sec/parser.py) from outbound `sec.gov` HTTP calls to offline staged-manifest readers.
+    - **Stage `5a-sec-3` (Extract YarnBall `EX-10` Filters, Rewire `harvester.py` & Delete `client.py`)**: Move YarnBall's supply-chain Exhibit 10 filter helpers (`classify_exhibit_10_attachment`, `extract_operational_contract_clauses`) into Zone B `ingestion/sec/exhibit_filters.py`, rewire [`ingestion/sec/harvester.py`](../../ingestion/sec/harvester.py) to consume staged `SecFilingEnvelope` drops via `diode_reader.py`, and delete `ingestion/sec/client.py` (removing `edgartools` and all outbound EDGAR fetching from Zone B).
+    - **Stage `5a-sec-4` (Zone B SEC Isolation AST Invariant & Test Parity)**: Update the five `tests/ingestion/sec/test_sec_phase2*.py` suites to run against staged `SecFilingEnvelope` fixtures + Zone B filters, and add `tests/ingestion/sec/test_zone_b_sec_isolation.py` enforcing zero `import edgar` or `sec.gov` HTTP calls across `ingestion/sec/`.
+  - **Phase 5a-news — News & Finnhub Cutover** *(after `collectors` `ADR-00005`)*:
+    - Decouple `finnhub_scheduler` from PostgreSQL, rewire Zone B news consumers onto `NewsEnvelope` / `financial_news_raw`, and remove duplicated Zone A fetchers (`ingestion/news/client.py`, raw producer utilities).
+  - **Phase 5a-market — Market Bar Diode Consumer** *(after `collectors` `ADR-00006`)*:
+    - Rewire Zone B market/event-study loaders to consume `staging_drop/market/` (`MarketBarEnvelope` / Zstd Parquet bars + halt counts) emitted by `collectors`.
 - **Phase 5b — Docker Air-Gap & Scoped Env Hardening**:
   - Refactor [`docker-compose.yml`](../../docker-compose.yml) to `net_egress` / `net_core (internal: true)`, split `.env.ingest` / `.env.core`, restrict port bindings to `127.0.0.1`, enforce `local_files_only=True` under `HF_HUB_OFFLINE=1`, and verify Zone B containers fail outbound DNS/HTTPS probes while serving local inference and retrieval cleanly.
-- **Phase 5c — Standalone `collectors` Repository & IEX TOPS Streaming Engine**:
-  - Extract decoupled Zone A modules into the standalone `collectors` repository.
-  - Implement the compiled native IEX TOPS 1.6 streaming parser (zero-raw-retention PCAP -> Zstd two-tier Parquet lake + SQLite backfill ledger) and verify deterministic output against sample IEX HIST PCAPs.
+- **Phase 5c — Standalone `collectors` Repository Streams (`ADR-00001`–`ADR-00006`)**:
+  - Governance, packaging/CI, versioned diode contracts (`ADR-00001`–`ADR-00003`), and lossless SEC EDGAR collector (`ADR-00004`) are complete in standalone `collectors`; remaining streams are Financial News (`ADR-00005`) and the compiled native IEX TOPS 1.6 streaming parser (`ADR-00006`: zero-raw-retention PCAP $\rightarrow$ Zstd two-tier Parquet lake + SQLite backfill ledger).
 - **Phase 5d — `yarnball-core` Cutover via `git-remote-gcrypt` & v2 / Multi-Tenant Hardening**:
   - After reviewing [`ADR-00052`](ADR-00052-phase4-empirical-ablation-dual-rerankers.md) empirical results, freeze `graphrag_finance` at the v1 milestone and initialize `yarnball-core` on `git-remote-gcrypt` from commit 1.
   - Implement client vs. admin API route scrubbing, `TENANT_PRIVATE_OVERLAY` isolation, and the private v2 RLAIF data pipeline.

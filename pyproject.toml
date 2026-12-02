@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "YarnBall Point-in-Time Financial GraphRAG & Supply-Chain Contagion Platform"
 requires-python = ">=3.11"
 dependencies = [
+    "collectors @ git+https://github.com/CamiloEmiliano/collectors.git",
     "pydantic>=2.6.0",
     "python-dotenv>=1.0.1",
     "psycopg[binary]>=3.2.2",

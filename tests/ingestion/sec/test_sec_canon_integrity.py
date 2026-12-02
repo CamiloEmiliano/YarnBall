@@ -361,3 +361,14 @@ def test_normalize_form_type_and_harvester_default_forms(tmp_path: Path) -> None
     # Explicit opt-in still invokes Form 4 fetcher cleanly.
     harvester.harvest_company_year(constituent, year=2024, forms=["form4"])
     mock_client.fetch_form4_transactions.assert_called_once()
+
+
+def test_canon_delegates_universal_sec_types_to_collectors() -> None:
+    """ADR-00053 Stage 5a-sec-1: Universal SEC taxonomy comes from standalone collectors.sec.canon."""
+    from collectors.sec import canon as collectors_canon
+
+    assert SECFormType is collectors_canon.SECFormType
+    assert SECFormCategory is collectors_canon.SECFormCategory
+    assert SECForm8KItem is collectors_canon.SECForm8KItem
+    assert SEC_ITEM_DESCRIPTIONS is collectors_canon.SEC_ITEM_DESCRIPTIONS
+    assert normalize_form_type is collectors_canon.normalize_form_type
