@@ -2878,10 +2878,15 @@ def run_sec_ingestion(
     sync_cik: bool = False,
     pg_conn=None,
     memgraph_driver=None,
+    staging_root: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Run end-to-end SEC ingestion for provided tickers."""
     if sync_cik and pg_conn:
-        sync_sec_companies_from_sec(pg_conn=pg_conn, sp500_tickers=tickers)
+        sync_sec_companies_from_sec(
+            pg_conn=pg_conn,
+            sp500_tickers=tickers,
+            staging_root=staging_root,
+        )
 
     worker = EdgarWorker(pg_conn=pg_conn, memgraph_driver=memgraph_driver)
     results = {}

@@ -95,6 +95,18 @@ from .disruption_gating import (
     sanitize_sec_8k_text,
     select_primary_sec_8k_item,
 )
+from .diode_reader import (
+    ManifestIntegrityError,
+    WindowedExhibit,
+    ZoneBSecFiling,
+    apply_zone_b_window,
+    load_staged_company_tickers_json,
+    load_staged_companyfacts_json,
+    load_staged_sec_filings,
+    load_verified_sec_manifest,
+    materialize_zone_b_filing,
+    resolve_exhibit_text,
+)
 
 __all__ = [
     # Canon (ADR-00045)
@@ -174,4 +186,15 @@ __all__ = [
     "normalize_staged_8k_payload",
     "sanitize_sec_8k_text",
     "select_primary_sec_8k_item",
+    # Zone B Diode Reader (ADR-00053 Stage 5a-sec-2)
+    "ManifestIntegrityError",
+    "WindowedExhibit",
+    "ZoneBSecFiling",
+    "apply_zone_b_window",
+    "load_staged_company_tickers_json",
+    "load_staged_companyfacts_json",
+    "load_staged_sec_filings",
+    "load_verified_sec_manifest",
+    "materialize_zone_b_filing",
+    "resolve_exhibit_text",
 ]

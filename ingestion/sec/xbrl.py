@@ -1128,52 +1128,24 @@ def lookup_pit_xbrl_dio(
 def fetch_companyfacts_json(
     ticker_or_cik: Union[str, int],
     *,
-    client: Optional[Any] = None,
+    manifest_path: Optional[Union[str, Path]] = None,
+    staging_root: Optional[Union[str, Path]] = None,
     cache_dir: Optional[Union[str, Path]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Load an issuer's EDGAR `companyfacts` JSON from local cache first, or offline batch client."""
-    raw = str(ticker_or_cik).strip()
-    if not raw:
-        return None
-    padded = normalize_cik(raw) if raw.isdigit() else ""
+    """Load an issuer's staged EDGAR `companyfacts` JSON strictly offline (ADR-00053 Stage 5a-sec-2).
 
-    if cache_dir is not None:
-        cdir = Path(cache_dir)
-        candidates: List[Path] = []
-        if padded:
-            candidates.append(cdir / f"CIK{padded}.json")
-            candidates.append(cdir / f"{padded}.json")
-        candidates.append(cdir / f"{raw.upper()}.json")
-        for candidate in candidates:
-            if candidate.is_file():
-                parsed = json.loads(candidate.read_text(encoding="utf-8"))
-                if isinstance(parsed, dict):
-                    return parsed
+    Reads exclusively from a SHA-256-verified `collectors.sec` staging manifest (`manifest_path`
+    or `staging_root/manifest.json`) or a local offline `staging_root`/`cache_dir` directory.
+    Outbound SEC HTTP calls are prohibited in Zone B.
+    """
+    from .diode_reader import load_staged_companyfacts_json
 
-    if client is None:
-        return None
-
-    try:
-        company = client.get_company(raw)
-        if company is None:
-            return None
-        facts_obj = company.get_facts() if hasattr(company, "get_facts") else getattr(company, "facts", None)
-        if facts_obj is None:
-            return None
-        if isinstance(facts_obj, dict):
-            return facts_obj
-        for attr in ("raw", "_raw", "data"):
-            raw_attr = getattr(facts_obj, attr, None)
-            if isinstance(raw_attr, dict) and "facts" in raw_attr:
-                return raw_attr
-        to_dict = getattr(facts_obj, "to_dict", None)
-        if callable(to_dict):
-            d = to_dict()
-            if isinstance(d, dict):
-                return d
-    except Exception as exc:
-        logger.warning("Failed fetching XBRL companyfacts for '%s': %s", raw, exc)
-    return None
+    resolved_root = staging_root if staging_root is not None else cache_dir
+    return load_staged_companyfacts_json(
+        ticker_or_cik,
+        manifest_path=manifest_path,
+        staging_root=resolved_root,
+    )
 
 
 __all__ = [

@@ -4,7 +4,7 @@ SEC Entity Linker & Semantic Filing Parser Module.
 Provides:
 - Company name normalization with legal corporate suffix stripping
 - 4-tier hierarchical entity resolution against PostgreSQL sec_companies & sec_subsidiaries
-- SEC master CIK registry synchronization from SEC.gov
+- Offline SEC master CIK registry synchronization from staged Zone A manifests
 - Salient context paragraph selector for relationally dense text
 - Local LLM relationship extraction schema and prompt for SEC Form 10-K/8-K sections
 """
@@ -351,31 +351,36 @@ class EdgarEntityLinker:
         self._cache.clear()
 
 
-def sync_sec_companies_from_sec(pg_conn, sp500_tickers: Optional[List[str]] = None) -> int:
-    """Fetch official SEC company_tickers.json and sync into `sec_companies` table."""
-    import httpx
+def sync_sec_companies_from_sec(
+    pg_conn: Any,
+    sp500_tickers: Optional[List[str]] = None,
+    *,
+    manifest_path: Optional[Any] = None,
+    staging_root: Optional[Any] = None,
+) -> int:
+    """Sync staged `company_tickers.json` from Zone A diode into PostgreSQL `sec_companies` strictly offline.
 
-    user_agent = os.getenv("SEC_EDGAR_USER_AGENT", "").strip().strip('"').strip("'")
-    if not user_agent:
-        raise RuntimeError("Required environment variable 'SEC_EDGAR_USER_AGENT' is not set.")
-    headers = {"User-Agent": user_agent}
+    Zero outbound HTTP calls are permitted in Zone B (ADR-00053 Stage 5a-sec-2). Supply
+    `manifest_path` (preferred, SHA-256-verified), `staging_root`, or set `SEC_STAGING_DIR`
+    pointing to a drop emitted by `collectors.sec.emit_company_tickers_drop`.
+    """
+    from .diode_reader import load_staged_company_tickers_json
 
-    url = "https://www.sec.gov/files/company_tickers.json"
-    logger.info(f"Downloading master SEC company registry from {url}")
+    source: Any = manifest_path or staging_root or os.getenv("SEC_STAGING_DIR", "").strip()
+    if not source:
+        raise RuntimeError(
+            "Offline SEC company registry sync requires `manifest_path`, `staging_root`, "
+            "or `SEC_STAGING_DIR` pointing to a staged `collectors.sec` drop."
+        )
 
-    sp500_set = set(t.strip().upper() for t in (sp500_tickers or []))
-
-    try:
-        with httpx.Client(timeout=30.0) as client:
-            resp = client.get(url, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
-    except Exception as e:
-        logger.error(f"Failed to fetch SEC company tickers: {e}")
-        return 0
+    logger.info("Loading staged SEC master company registry offline from %s", source)
+    sp500_set = {t.strip().upper() for t in (sp500_tickers or [])}
+    data = load_staged_company_tickers_json(source, staging_root=staging_root)
 
     records = []
     for item in data.values():
+        if not isinstance(item, dict):
+            continue
         cik_str = str(item.get("cik_str", "")).zfill(10)
         ticker = str(item.get("ticker", "")).strip().upper()
         title = str(item.get("title", "")).strip()
@@ -401,11 +406,14 @@ def sync_sec_companies_from_sec(pg_conn, sp500_tickers: Optional[List[str]] = No
         """
         cur.executemany(query, records)
         pg_conn.commit()
-        logger.info(f"Successfully synced {len(records)} SEC master company records into sec_companies")
+        logger.info("Successfully synced %d staged SEC master company records into sec_companies", len(records))
         return len(records)
     finally:
         if hasattr(cur, "close"):
             cur.close()
+
+
+sync_sec_companies_from_staging = sync_sec_companies_from_sec
 
 
 from ontology.schema import format_extraction_prompt_vocab
