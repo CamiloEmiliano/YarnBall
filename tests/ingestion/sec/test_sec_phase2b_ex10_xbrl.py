@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 from typing import Any, Dict, List
@@ -10,6 +11,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from collectors.sec import (
+    INLINE_EXHIBIT_MAX_BYTES,
+    RawSecExhibit,
+    RawSecFiling,
+    emit_filings_staging_drop,
+)
 from contagion.parameters import (
     MAX_PLAUSIBLE_XBRL_DIO_DAYS,
     PHYSICAL_INVENTORY_GICS_SECTORS,
@@ -18,6 +25,7 @@ from contagion.parameters import (
     is_physical_inventory_gics_sector,
     resolve_edge_cascade_parameters,
 )
+from ingestion.sec.diode_reader import load_staged_sec_filings
 from ingestion.sec.exhibit_filters import (
     ZoneBSecFilingExtractor,
     classify_exhibit_10_attachment,
@@ -307,7 +315,7 @@ def test_exhibit_10_classifier_accepts_operational_and_rejects_comp_and_debt() -
         assert classify_exhibit_10_attachment(doc_type, desc, fname) is None, f"Should reject: {doc_type} | {desc}"
 
 
-def test_exhibit_10_clause_windowing_and_pre_fetch_gate() -> None:
+def test_exhibit_10_clause_windowing_and_pre_fetch_gate(tmp_path: Path) -> None:
     """ADR-00048 §4.1: Preserves recitals + operational clauses under 50k chars and skips rejected text fetches."""
     contract_text = "\n\n".join(
         [
@@ -380,6 +388,42 @@ def test_exhibit_10_clause_windowing_and_pre_fetch_gate() -> None:
     assert contracts[0]["exhibit_key"] == "EX-10.2"
     assert contracts[0]["matched_category"] == "SUPPLY_MANUFACTURING"
     assert contracts[0]["filtered_char_count"] < contracts[0]["raw_char_count"]
+
+    # Staged Zone A SecFilingEnvelope parity: sidecar >100 KiB EX-10.2 passes through diode & Zone B filter
+    sidecar_contract = contract_text + "\n\n" + ("SECTION 9. SUPPLY COMMITMENT. Safety stock capacity buffer. " * 1_900)
+    assert len(sidecar_contract.encode("utf-8")) > INLINE_EXHIBIT_MAX_BYTES
+    raw_10k = RawSecFiling(
+        accession_number="0001045810-24-000029",
+        cik="0001045810",
+        ticker="NVDA",
+        company_name="NVIDIA Corporation",
+        form_type="10-K",
+        filing_date=date(2024, 2, 21),
+        accepted_at_utc=datetime(2024, 2, 21, 21, 30, 0, tzinfo=timezone.utc),
+        items=(),
+        headline=None,
+        full_text="NVIDIA 10-K",
+        raw_sections={"Item 1 - Business": "NVIDIA designs GPUs."},
+        exhibits=(
+            RawSecExhibit("EX-10.1", "Executive Employment and Severance Agreement", "emp.htm", "Executive bonus."),
+            RawSecExhibit("EX-10.2", "Master Wafer Supply and Foundry Agreement", "wafer.htm", sidecar_contract),
+        ),
+        source_url=None,
+    )
+    drop_root = tmp_path / "phase2b_ex10"
+    manifest_path, _ = emit_filings_staging_drop(
+        drop_root,
+        (raw_10k,),
+        batch_id="phase2b-ex10",
+        created_at_utc=datetime(2024, 2, 21, 21, 35, 0, tzinfo=timezone.utc),
+    )
+    staged_10k = load_staged_sec_filings(manifest_path)[0]
+    assert staged_10k.exhibits[1].source_mode == "sidecar"
+    staged_contracts = client.extract_exhibit_10_contracts(staged_10k)
+    assert len(staged_contracts) == 1
+    assert staged_contracts[0]["exhibit_key"] == "EX-10.2"
+    assert staged_contracts[0]["matched_category"] == "SUPPLY_MANUFACTURING"
+    assert len(staged_contracts[0]["text"]) <= DEFAULT_MAX_FILING_CHARS
 
 
 def test_xbrl_dio_and_asc280_pit_extraction_and_sector_guards(tmp_path: Path) -> None:

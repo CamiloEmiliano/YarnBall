@@ -6,7 +6,7 @@ Retains strictly YarnBall's offline Zone B analytical filtering and filing bundl
 - Offline filing-object bundle extractors (`ZoneBSecFilingExtractor`)
 - Offline diode adapter (`StagedSecDiodeClient`) rejecting any outbound EDGAR network calls
 
-Zero `edgartools` / `edgar` imports, zero outbound HTTP, and zero `sec.gov` calls.
+Strictly air-gapped Zone B module: zero outbound HTTP and zero external EDGAR client imports.
 """
 
 from __future__ import annotations
@@ -311,15 +311,17 @@ class ZoneBSecFilingExtractor:
 
     @staticmethod
     def _coerce_section_text(value: Any) -> str:
-        """Safely coerce an edgartools section value into clean text without stringifying mock objects."""
+        """Safely coerce a staged filing or exhibit section value into clean text without stringifying mocks."""
         if value is None:
             return ""
         if isinstance(value, str):
             return value.strip()
-        text_fn = getattr(value, "text", None)
-        if callable(text_fn):
+        text_attr = getattr(value, "text", None)
+        if isinstance(text_attr, str):
+            return text_attr.strip()
+        if callable(text_attr):
             try:
-                rendered = text_fn()
+                rendered = text_attr()
                 if isinstance(rendered, str):
                     return rendered.strip()
             except Exception:
@@ -333,7 +335,7 @@ class ZoneBSecFilingExtractor:
         attr_names: Tuple[str, ...],
         item_keys: Tuple[str, ...],
     ) -> str:
-        """Extract a single narrative item from an edgartools TenK/TenQ object using property + dict lookup."""
+        """Extract a single narrative item from a structured report object or section dict."""
         if report_obj is None:
             return ""
         for attr in attr_names:
@@ -355,7 +357,7 @@ class ZoneBSecFilingExtractor:
 
     @staticmethod
     def _extract_acceptance_datetime(filing: Any) -> Optional[str]:
-        """Extract EDGAR acceptance_datetime timestamp from an edgartools filing if present."""
+        """Extract EDGAR acceptance_datetime timestamp from a staged filing if present."""
         raw = getattr(filing, "acceptance_datetime", None)
         if raw is None:
             header = getattr(filing, "header", None)
@@ -381,7 +383,7 @@ class ZoneBSecFilingExtractor:
         include_exhibit_95: bool = False,
         include_exhibit_96: bool = False,
     ) -> Dict[str, Any]:
-        """Extract structured sections from a 10-K or 10-K/A filing using edgartools TenK parser (ADR-00046 / ADR-00048 / ADR-00050 / ADR-00051)."""
+        """Extract structured sections from a staged 10-K or 10-K/A filing (ADR-00046 / ADR-00048 / ADR-00050 / ADR-00051)."""
         raw_form = getattr(filing, "form", None)
         canonical_form = (
             normalize_form_type(raw_form, default=SECFormType.FORM_10K.value)
@@ -418,12 +420,12 @@ class ZoneBSecFilingExtractor:
             tenk = filing.obj() if hasattr(filing, "obj") else None
             if tenk is not None:
                 section_map: Tuple[Tuple[str, Tuple[str, ...], Tuple[str, ...]], ...] = (
-                    ("item_1_business", ("item_1", "business"), ("Item 1", "Item 1.")),
-                    ("item_1a_risk_factors", ("item_1a", "risk_factors"), ("Item 1A", "Item 1A.")),
-                    ("item_1c_cybersecurity", ("item_1c", "cybersecurity"), ("Item 1C", "Item 1C.")),
-                    ("item_2_properties", ("item_2", "properties"), ("Item 2", "Item 2.")),
-                    ("item_3_legal_proceedings", ("item_3", "legal_proceedings"), ("Item 3", "Item 3.")),
-                    ("item_7_mda", ("item_7", "management_discussion"), ("Item 7", "Item 7.")),
+                    ("item_1_business", ("item_1", "business"), ("Item 1", "Item 1.", "Item 1 - Business")),
+                    ("item_1a_risk_factors", ("item_1a", "risk_factors"), ("Item 1A", "Item 1A.", "Item 1A - Risk Factors")),
+                    ("item_1c_cybersecurity", ("item_1c", "cybersecurity"), ("Item 1C", "Item 1C.", "Item 1C - Cybersecurity")),
+                    ("item_2_properties", ("item_2", "properties"), ("Item 2", "Item 2.", "Item 2 - Properties")),
+                    ("item_3_legal_proceedings", ("item_3", "legal_proceedings"), ("Item 3", "Item 3.", "Item 3 - Legal Proceedings")),
+                    ("item_7_mda", ("item_7", "management_discussion"), ("Item 7", "Item 7.", "Item 7 - Management Discussion and Analysis")),
                 )
                 for result_key, attr_names, item_keys in section_map:
                     result[result_key] = self._extract_report_item(tenk, attr_names, item_keys)
@@ -466,7 +468,7 @@ class ZoneBSecFilingExtractor:
                     desc = str(getattr(att, "description", "")).lower()
                     doc_type = str(getattr(att, "document_type", "")).upper()
                     if "EX-21" in doc_type or "exhibit 21" in desc or "subsidiaries" in desc:
-                        content = att.text() if hasattr(att, "text") else ""
+                        content = self._coerce_section_text(att)
                         if content:
                             subsidiaries.extend(self._parse_subsidiaries_text(content))
         except Exception as e:
@@ -604,9 +606,9 @@ class ZoneBSecFilingExtractor:
             report_obj = filing.obj() if hasattr(filing, "obj") else None
             if report_obj is not None:
                 section_map: Tuple[Tuple[str, Tuple[str, ...], Tuple[str, ...]], ...] = (
-                    ("item_3d_risk_factors", ("item_3d", "risk_factors"), ("Item 3.D", "Item 3D")),
-                    ("item_4_company_info", ("item_4", "company_info", "business"), ("Item 4", "Item 4.")),
-                    ("item_5_operating_review", ("item_5", "operating_review", "management_discussion"), ("Item 5", "Item 5.")),
+                    ("item_3d_risk_factors", ("item_3d", "risk_factors"), ("Item 3.D", "Item 3D", "Item 3.D - Risk Factors (20-F)")),
+                    ("item_4_company_info", ("item_4", "company_info", "business"), ("Item 4", "Item 4.", "Item 4 - Information on the Company (20-F)")),
+                    ("item_5_operating_review", ("item_5", "operating_review", "management_discussion"), ("Item 5", "Item 5.", "Item 5 - Operating and Financial Review (20-F)")),
                 )
                 for result_key, attr_names, item_keys in section_map:
                     result[result_key] = self._extract_report_item(report_obj, attr_names, item_keys)
@@ -1227,10 +1229,10 @@ class ZoneBSecFilingExtractor:
             if tenq is not None:
                 # Strictly part-qualified keys so Part I Item 1 (GAAP tables) never collides with Part II Item 1 (Legal)
                 section_map: Tuple[Tuple[str, Tuple[str, ...], Tuple[str, ...]], ...] = (
-                    ("part1_item2_mda", ("part1_item2", "management_discussion"), ("Part I, Item 2", "part_i_item_2")),
-                    ("part1_item3_market_risk", ("part1_item3",), ("Part I, Item 3", "part_i_item_3")),
-                    ("part2_item1_legal_proceedings", ("part2_item1",), ("Part II, Item 1", "part_ii_item_1")),
-                    ("part2_item1a_risk_factors", ("part2_item1a", "risk_factors"), ("Part II, Item 1A", "part_ii_item_1a")),
+                    ("part1_item2_mda", ("part1_item2", "management_discussion"), ("Part I, Item 2", "part_i_item_2", "Item 7 - Management Discussion and Analysis")),
+                    ("part1_item3_market_risk", ("part1_item3",), ("Part I, Item 3", "part_i_item_3", "Item 7A - Quantitative and Qualitative Disclosures")),
+                    ("part2_item1_legal_proceedings", ("part2_item1",), ("Part II, Item 1", "part_ii_item_1", "Item 3 - Legal Proceedings")),
+                    ("part2_item1a_risk_factors", ("part2_item1a", "risk_factors"), ("Part II, Item 1A", "part_ii_item_1a", "Item 1A - Risk Factors")),
                 )
                 for result_key, attr_names, item_keys in section_map:
                     result[result_key] = self._extract_report_item(tenq, attr_names, item_keys)

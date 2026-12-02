@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime, timezone
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 from unittest.mock import MagicMock, patch
 
+from collectors.sec import RawSecExhibit, RawSecFiling, emit_filings_staging_drop
 from ingestion.sec.canon import is_high_signal_section
+from ingestion.sec.diode_reader import ZoneBSecFiling, load_staged_sec_filings
 from ingestion.sec.disruption_gating import (
     DEFAULT_MAX_FILING_CHARS,
     assess_sec_8k_disruption,
@@ -84,35 +87,76 @@ class _FakeFiling:
         return self._obj
 
 
-def test_extract_10k_sections_captures_all_six_sections_and_amendment_form() -> None:
-    """extract_10k_sections populates Items 1, 1A, 1C, 2, 3, 7 + Ex. 21 and preserves 10-K/A."""
-    client = ZoneBSecFilingExtractor()
-    report = _DictBackedReport(
-        {
-            "Item 1C": "Board cybersecurity committee oversees vendor incident response.",
-            "Item 2": "Operates 14 wafer fabs and 3.2M sq ft of logistics centers.",
-            "Item 3": "Subject to FDA consent decree and patent injunction proceedings.",
-            "Item 7": "MD&A: Revenue concentration with primary foundry reached 31%.",
-        },
-        business="Designs high-precision analog semiconductors for automotive OEMs.",
-        risk_factors="Relies on single-source wafer fabrication in Taiwan.",
+def _stage_single_filing(
+    tmp_path: Path,
+    *,
+    batch_id: str,
+    form_type: str,
+    accession_number: str,
+    filing_date: date,
+    accepted_at_utc: datetime,
+    raw_sections: Optional[Dict[str, str]] = None,
+    full_text: str = "",
+    items: Sequence[str] = (),
+    exhibits: Sequence[RawSecExhibit] = (),
+    cik: str = "0000320193",
+    ticker: str = "AAPL",
+    company_name: str = "Example Corp.",
+) -> ZoneBSecFiling:
+    raw = RawSecFiling(
+        accession_number=accession_number,
+        cik=cik,
+        ticker=ticker,
+        company_name=company_name,
+        form_type=form_type,
+        filing_date=filing_date,
+        accepted_at_utc=accepted_at_utc,
+        items=tuple(items),
+        headline=None,
+        full_text=full_text,
+        raw_sections=dict(raw_sections or {}),
+        exhibits=tuple(exhibits),
+        source_url=None,
     )
-    filing = _FakeFiling(
-        form="10-K/A",
+    staging_root = tmp_path / batch_id
+    manifest_path, _ = emit_filings_staging_drop(
+        staging_root,
+        (raw,),
+        batch_id=batch_id,
+        created_at_utc=accepted_at_utc,
+    )
+    loaded = load_staged_sec_filings(manifest_path)
+    assert len(loaded) == 1
+    return loaded[0]
+
+
+def test_extract_10k_sections_captures_all_six_sections_and_amendment_form(tmp_path: Path) -> None:
+    """extract_10k_sections populates Items 1, 1A, 1C, 2, 3, 7 + Ex. 21 from a staged 10-K/A envelope."""
+    client = ZoneBSecFilingExtractor()
+    filing = _stage_single_filing(
+        tmp_path,
+        batch_id="phase2a-10ka",
+        form_type="10-K/A",
         accession_number="0000320193-24-000210",
-        filing_date="2025-02-28",
-        report_date="2024-09-28",
-        acceptance_datetime="2025-02-28T16:35:00-05:00",
-        obj=report,
-        attachments=[
-            _FakeAttachment("EX-21.1", "Subsidiaries of the Registrant", "Delayed Sub LLC\tDelaware, USA\n"),
-        ],
+        filing_date=date(2025, 2, 28),
+        accepted_at_utc=datetime(2025, 2, 28, 21, 35, 0, tzinfo=timezone.utc),
+        raw_sections={
+            "Item 1 - Business": "Designs high-precision analog semiconductors for automotive OEMs.",
+            "Item 1A - Risk Factors": "Relies on single-source wafer fabrication in Taiwan.",
+            "Item 1C - Cybersecurity": "Board cybersecurity committee oversees vendor incident response.",
+            "Item 2 - Properties": "Operates 14 wafer fabs and 3.2M sq ft of logistics centers.",
+            "Item 3 - Legal Proceedings": "Subject to FDA consent decree and patent injunction proceedings.",
+            "Item 7 - Management Discussion and Analysis": "MD&A: Revenue concentration with primary foundry reached 31%.",
+        },
+        exhibits=(
+            RawSecExhibit("EX-21.1", "Subsidiaries of the Registrant", "ex21.htm", "Delayed Sub LLC\tDelaware, USA\n"),
+        ),
     )
 
     sections = client.extract_10k_sections(filing)
 
     assert sections["form"] == "10-K/A"
-    assert sections["acceptance_datetime"] == "2025-02-28T16:35:00-05:00"
+    assert sections["acceptance_datetime"] == "2025-02-28T21:35:00+00:00"
     assert "analog semiconductors" in sections["item_1_business"]
     assert "single-source wafer" in sections["item_1a_risk_factors"]
     assert "cybersecurity committee" in sections["item_1c_cybersecurity"]
@@ -122,26 +166,24 @@ def test_extract_10k_sections_captures_all_six_sections_and_amendment_form() -> 
     assert sections["subsidiaries"] == [{"name": "Delayed Sub LLC", "jurisdiction": "Delaware, USA"}]
 
 
-def test_extract_10q_sections_part_qualified_disambiguation_and_segmentation() -> None:
-    """extract_10q_sections uses part-qualified keys, excludes Part I Item 1 GAAP tables, and segments cleanly."""
+def test_extract_10q_sections_part_qualified_disambiguation_and_segmentation(tmp_path: Path) -> None:
+    """extract_10q_sections uses part-qualified keys, excludes Part I Item 1 GAAP tables, and segments staged drops."""
     client = ZoneBSecFilingExtractor()
-    tenq_obj = _DictBackedReport(
-        {
+    filing = _stage_single_filing(
+        tmp_path,
+        batch_id="phase2a-10qa",
+        form_type="10-Q/A",
+        accession_number="0000320193-24-000145",
+        filing_date=date(2024, 8, 19),
+        accepted_at_utc=datetime(2024, 8, 19, 18, 15, 0, tzinfo=timezone.utc),
+        raw_sections={
             "Part I, Item 1": "CONDENSED CONSOLIDATED BALANCE SHEETS $100,000,000 GAAP TABLE NOISE",
             "Item 1": "CONDENSED CONSOLIDATED BALANCE SHEETS $100,000,000 GAAP TABLE NOISE",
             "Part I, Item 2": "Quarterly revenue grew 12% while wafer lead times stretched across Tier-1 fabs.",
             "Part I, Item 3": "Foreign exchange and copper commodity derivative hedges cover 65% of exposure.",
             "Part II, Item 1": "Pending EPA administrative enforcement action at the Baton Rouge refinery.",
             "Part II, Item 1A": "Updated supply-chain risk: port congestion delayed Q2 component arrivals.",
-        }
-    )
-    filing = _FakeFiling(
-        form="10-Q/A",
-        accession_number="0000320193-24-000145",
-        filing_date="2024-08-19",
-        report_date="2024-06-29",
-        acceptance_datetime="2024-08-19T14:15:00-04:00",
-        obj=tenq_obj,
+        },
     )
 
     extracted = client.extract_10q_sections(filing)
@@ -166,22 +208,24 @@ def test_extract_10q_sections_part_qualified_disambiguation_and_segmentation() -
     assert "Item 1 - Business" not in sec_names
     assert "Item 2 - Properties" not in sec_names
 
-    # Fallback path when .obj() yields no structured sections uses 50K char bound (not 15K).
+    # Fallback path when staged envelope carries only unsliced body uses Zone B 50K char window (not 15K).
     long_fallback_body = ("A" * 20_000) + " TAIL_OPERATIONAL_SIGNAL " + ("B" * 40_000)
-    fallback_filing = _FakeFiling(
-        form="10-Q",
+    fallback_filing = _stage_single_filing(
+        tmp_path,
+        batch_id="phase2a-10q-fallback",
+        form_type="10-Q",
         accession_number="0000320193-24-000146",
-        filing_date="2024-05-03",
-        raw_text=long_fallback_body,
-        obj=None,
+        filing_date=date(2024, 5, 3),
+        accepted_at_utc=datetime(2024, 5, 3, 20, 0, 0, tzinfo=timezone.utc),
+        full_text=long_fallback_body,
     )
     fallback = client.extract_10q_sections(fallback_filing)
     assert len(fallback["text"]) == DEFAULT_MAX_FILING_CHARS
     assert "TAIL_OPERATIONAL_SIGNAL" in fallback["text"]
 
 
-def test_extract_8k_record_extracts_exhibit_99_skips_xbrl_and_feeds_disruption_gate() -> None:
-    """extract_8k_record lifts cap to 50K, extracts EX-99.x, skips XBRL/binaries, supports 8-K/A, and gates disruptions."""
+def test_extract_8k_record_extracts_exhibit_99_skips_xbrl_and_feeds_disruption_gate(tmp_path: Path) -> None:
+    """extract_8k_record lifts cap to 50K, extracts EX-99.x from staged 8-K/A drops, skips XBRL/binaries, and gates disruptions."""
     client = StagedSecDiodeClient()
     primary_body = (
         "Item 8.01 Other Events.\n\n"
@@ -201,20 +245,22 @@ def test_extract_8k_record_extracts_exhibit_99_skips_xbrl_and_feeds_disruption_g
     )
     ex99_2_body = "Supplemental customer shipment schedule (" + ("X" * 60_000) + ")"
 
-    filing_8ka = _FakeFiling(
-        form="8-K/A",
+    filing_8ka = _stage_single_filing(
+        tmp_path,
+        batch_id="phase2a-8ka",
+        form_type="8-K/A",
         accession_number="0000320193-24-000333",
-        filing_date="2024-09-05",
-        acceptance_datetime="2024-09-05T16:20:00-04:00",
-        items=["8.01", "9.01"],
-        raw_text=primary_body,
-        attachments=[
-            _FakeAttachment("EX-99.1", "Press Release dated September 4, 2024", ex99_1_body, "ex99-1.htm"),
-            _FakeAttachment("EX-99.2", "Supplemental Schedule", ex99_2_body, "ex99-2.htm"),
-            _FakeAttachment("EX-101.INS", "XBRL Instance Document", "<xbrl>ignored</xbrl>", "inst.xml"),
-            _FakeAttachment("EX-104", "Cover Page Inline XBRL", "<xbrl>cover</xbrl>", "cover.xml"),
-            _FakeAttachment("GRAPHIC", "Company Logo", "PNGDATA", "logo.png"),
-        ],
+        filing_date=date(2024, 9, 5),
+        accepted_at_utc=datetime(2024, 9, 5, 20, 20, 0, tzinfo=timezone.utc),
+        items=("8.01", "9.01"),
+        full_text=primary_body,
+        exhibits=(
+            RawSecExhibit("EX-99.1", "Press Release dated September 4, 2024", "ex99-1.htm", ex99_1_body),
+            RawSecExhibit("EX-99.2", "Supplemental Schedule", "ex99-2.htm", ex99_2_body),
+            RawSecExhibit("EX-101.INS", "XBRL Instance Document", "inst.xml", "<xbrl>ignored</xbrl>"),
+            RawSecExhibit("EX-104", "Cover Page Inline XBRL", "cover.xml", "<xbrl>cover</xbrl>"),
+            RawSecExhibit("GRAPHIC", "Company Logo", "logo.png", "PNGDATA"),
+        ),
     )
 
     rec = client.extract_8k_record(filing_8ka, form_type="8-K/A")

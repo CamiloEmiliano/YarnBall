@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from collectors.sec import RawSecExhibit, RawSecFiling, emit_filings_staging_drop
 from ingestion.sec.canon import (
     SEC_EXHIBIT_CANON,
     SEC_FORM_CANON,
@@ -19,6 +20,7 @@ from ingestion.sec.canon import (
     is_termination_eligible_form,
     normalize_form_type,
 )
+from ingestion.sec.diode_reader import load_staged_sec_filings
 from ingestion.sec.exhibit_filters import ZoneBSecFilingExtractor
 from ingestion.sec.governance_distress import (
     LateFilingDistressCategory,
@@ -93,7 +95,7 @@ def test_canon_phase2d_completion_aliases_and_invariant8() -> None:
         assert PROVENANCE_CONFIDENCE_MAP[key] == sec_map[key]
 
 
-def test_def14a_slicer_and_governance_interlock_layer_firewall() -> None:
+def test_def14a_slicer_and_governance_interlock_layer_firewall(tmp_path: Path) -> None:
     """DEF 14A strips executive pay bloat and is walled off in GOVERNANCE_INTERLOCK by ablation slicing."""
     proxy_text = (
         "BOARD OF DIRECTORS\n"
@@ -114,16 +116,30 @@ def test_def14a_slicer_and_governance_interlock_layer_firewall() -> None:
     assert "CEO Pay Ratio" not in combined
     assert "Say-on-Pay" not in combined
 
-    # Worker stamps GOVERNANCE_INTERLOCK on chunks & edges; layered slicing excludes them from DOMAIN1_OPERATIONAL
+    # Worker stamps GOVERNANCE_INTERLOCK on chunks & edges from staged DEF 14A drop; layered slicing excludes them
+    raw_def14a = RawSecFiling(
+        accession_number="0000111222-25-000144",
+        cik="0000111222",
+        ticker="ALPH",
+        company_name="Alpha Corp.",
+        form_type="DEF 14A",
+        filing_date=date(2025, 4, 1),
+        accepted_at_utc=datetime(2025, 4, 1, 14, 0, 0, tzinfo=timezone.utc),
+        items=(),
+        headline=None,
+        full_text=proxy_text,
+        raw_sections={"body": proxy_text},
+        exhibits=(),
+        source_url=None,
+    )
+    def14a_manifest, _ = emit_filings_staging_drop(
+        tmp_path / "phase2d_def14a",
+        (raw_def14a,),
+        batch_id="phase2d-def14a",
+        created_at_utc=datetime(2025, 4, 1, 14, 5, 0, tzinfo=timezone.utc),
+    )
+    def14a_filing = load_staged_sec_filings(def14a_manifest)[0]
     mock_client = MagicMock()
-    def14a_filing = MagicMock()
-    def14a_filing.form = "DEF 14A"
-    def14a_filing.cik = "0000111222"
-    def14a_filing.company = "Alpha Corp."
-    def14a_filing.accession_number = "0000111222-25-000144"
-    def14a_filing.filing_date = "2025-04-01"
-    def14a_filing.acceptance_datetime = "2025-04-01T10:00:00-04:00"
-    def14a_filing.text.return_value = proxy_text
 
     real_client = ZoneBSecFilingExtractor()
     mock_client.fetch_governance_distress_filings.return_value = [def14a_filing]
@@ -208,7 +224,7 @@ def test_def14a_slicer_and_governance_interlock_layer_firewall() -> None:
     assert layered_chunks == []
 
 
-def test_raw_materials_form_sd_exhibit_95_and_exhibit_96() -> None:
+def test_raw_materials_form_sd_exhibit_95_and_exhibit_96(tmp_path: Path) -> None:
     """Form SD summary, Exhibit 95 mine-safety counts, and Exhibit 96 clause windowing stay bounded."""
     sd_text = (
         "CONFLICT MINERALS DISCLOSURE\n"
@@ -264,17 +280,33 @@ def test_raw_materials_form_sd_exhibit_95_and_exhibit_96() -> None:
     assert "Proven and probable mineral reserves" in windowed_ex96
     assert "Hole DH-001" not in windowed_ex96
 
-    # Client opt-in hooks on 10-K
+    # Client opt-in hooks on staged 10-K envelope drop
     client = ZoneBSecFilingExtractor()
-    f10k = MagicMock()
-    f10k.form = "10-K"
-    f10k.accession_number = "0000555666-25-000010"
-    f10k.filing_date = "2025-02-20"
-    f10k.acceptance_datetime = "2025-02-20T09:30:00-05:00"
-    f10k.attachments = [
-        _make_attachment("EX-95", "Mine Safety Disclosures", "ex95.htm", ex95_text),
-        _make_attachment("EX-96.1", "Mining Technical Report Summary", "ex96.htm", ex96_text),
-    ]
+    raw_10k = RawSecFiling(
+        accession_number="0000555666-25-000010",
+        cik="0000555666",
+        ticker="LTHM",
+        company_name="LithiumCo",
+        form_type="10-K",
+        filing_date=date(2025, 2, 20),
+        accepted_at_utc=datetime(2025, 2, 20, 14, 30, 0, tzinfo=timezone.utc),
+        items=(),
+        headline=None,
+        full_text="LithiumCo 10-K",
+        raw_sections={"Item 1 - Business": "LithiumCo operates lithium extraction assets."},
+        exhibits=(
+            RawSecExhibit("EX-95", "Mine Safety Disclosures", "ex95.htm", ex95_text),
+            RawSecExhibit("EX-96.1", "Mining Technical Report Summary", "ex96.htm", ex96_text),
+        ),
+        source_url=None,
+    )
+    f10k_manifest, _ = emit_filings_staging_drop(
+        tmp_path / "phase2d_10k",
+        (raw_10k,),
+        batch_id="phase2d-10k",
+        created_at_utc=datetime(2025, 2, 20, 14, 35, 0, tzinfo=timezone.utc),
+    )
+    f10k = load_staged_sec_filings(f10k_manifest)[0]
     default_10k = client.extract_10k_sections(f10k)
     assert "exhibit_95_mine_safety" not in default_10k
     assert "exhibit_96_mining_summaries" not in default_10k
@@ -342,15 +374,30 @@ def test_nt_late_filings_form_25_and_opt_in_harvester(tmp_path: Path) -> None:
     assert rec_vol.is_involuntary_distress is False
     assert rec_vol.effective_date == "2025-09-02"
 
-    # Opt-in harvester staging under GOVERNANCE_DISTRESS/{TICKER}/{YEAR}/ & default opt-out
+    # Opt-in harvester staging under GOVERNANCE_DISTRESS/{TICKER}/{YEAR}/ & default opt-out (staged Form 25)
+    raw_f25 = RawSecFiling(
+        accession_number="0000777888-25-000025",
+        cik="0000777888",
+        ticker="DSTR",
+        company_name="Distressed Co.",
+        form_type="25-NSE",
+        filing_date=date(2025, 7, 24),
+        accepted_at_utc=datetime(2025, 7, 24, 16, 0, 0, tzinfo=timezone.utc),
+        items=(),
+        headline=None,
+        full_text=form25_xml,
+        raw_sections={"body": form25_xml},
+        exhibits=(),
+        source_url=None,
+    )
+    f25_manifest, _ = emit_filings_staging_drop(
+        tmp_path / "phase2d_f25",
+        (raw_f25,),
+        batch_id="phase2d-f25",
+        created_at_utc=datetime(2025, 7, 24, 16, 5, 0, tzinfo=timezone.utc),
+    )
+    f25_filing = load_staged_sec_filings(f25_manifest)[0]
     mock_client = MagicMock()
-    f25_filing = MagicMock()
-    f25_filing.form = "25-NSE"
-    f25_filing.accession_number = "0000777888-25-000025"
-    f25_filing.filing_date = "2025-07-24"
-    f25_filing.acceptance_datetime = "2025-07-24T12:00:00-04:00"
-    f25_filing.report_date = "2025-07-24"
-    f25_filing.text.return_value = form25_xml
 
     real_client = ZoneBSecFilingExtractor()
     mock_client.fetch_governance_distress_filings.return_value = [f25_filing]

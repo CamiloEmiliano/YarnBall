@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from collectors.sec import RawSecExhibit, RawSecFiling, emit_filings_staging_drop
 from ingestion.sec.canon import (
     SEC_EXHIBIT_CANON,
     SEC_FORM_CANON,
@@ -18,6 +19,7 @@ from ingestion.sec.canon import (
     is_termination_eligible_form,
     normalize_form_type,
 )
+from ingestion.sec.diode_reader import load_staged_sec_filings
 from ingestion.sec.exhibit_filters import ZoneBSecFilingExtractor
 from ingestion.sec.corporate_actions import (
     CorporateActionFamily,
@@ -211,34 +213,94 @@ def test_corporate_action_section_slicer_rule306_and_metadata() -> None:
     assert meta.stated_target_close_date == "2025-09-15"
 
 
-def test_edgar_client_corporate_action_bundles_and_exhibit2_opt_in() -> None:
-    """ZoneBSecFilingExtractor extracts Exhibit 2 plans, Form 10 Ex.99.1+TSA, and S-1/F-1 subsidiaries cleanly."""
+def test_edgar_client_corporate_action_bundles_and_exhibit2_opt_in(tmp_path: Path) -> None:
+    """ZoneBSecFilingExtractor extracts staged Exhibit 2 plans, Form 10 Ex.99.1+TSA, and S-1 subsidiaries."""
     client = ZoneBSecFilingExtractor()
 
-    # Form 10 Spin-Off with Exhibit 99.1 Information Statement + Exhibit 10 TSA
-    form10 = MagicMock()
-    form10.form = "10-12B"
-    form10.accession_number = "0001000001-25-000010"
-    form10.filing_date = "2025-03-01"
-    form10.acceptance_datetime = "2025-03-03T10:00:00-05:00"
-    form10.report_date = "2025-03-01"
-    form10.text.return_value = "Registration Statement on Form 10."
-    form10.attachments = [
-        _make_attachment(
-            "EX-99.1",
-            "Information Statement",
-            "ex99_1.htm",
-            "THE SEPARATION AND DISTRIBUTION\n"
-            "SpinCo will receive Transition Services Agreement (TSA) IT and plant support from ParentCo "
-            "for 24 months with expected distribution date April 1, 2025.",
+    raw_form10 = RawSecFiling(
+        accession_number="0001000001-25-000010",
+        cik="0001000001",
+        ticker="SPIN",
+        company_name="SpinCo Corp.",
+        form_type="10-12B",
+        filing_date=date(2025, 3, 1),
+        accepted_at_utc=datetime(2025, 3, 3, 15, 0, 0, tzinfo=timezone.utc),
+        items=(),
+        headline=None,
+        full_text="Registration Statement on Form 10.",
+        raw_sections={"body": "Registration Statement on Form 10."},
+        exhibits=(
+            RawSecExhibit(
+                "EX-99.1",
+                "Information Statement",
+                "ex99_1.htm",
+                "THE SEPARATION AND DISTRIBUTION\n"
+                "SpinCo will receive Transition Services Agreement (TSA) IT and plant support from ParentCo "
+                "for 24 months with expected distribution date April 1, 2025.",
+            ),
+            RawSecExhibit(
+                "EX-10.1",
+                "Transition Services Agreement with ParentCo",
+                "tsa.htm",
+                "THIS TRANSITION SERVICES AGREEMENT between ParentCo and SpinCo covers shared plant utilities.",
+            ),
         ),
-        _make_attachment(
-            "EX-10.1",
-            "Transition Services Agreement with ParentCo",
-            "tsa.htm",
-            "THIS TRANSITION SERVICES AGREEMENT between ParentCo and SpinCo covers shared plant utilities.",
+        source_url=None,
+    )
+    raw_s1 = RawSecFiling(
+        accession_number="0002000002-25-000001",
+        cik="0002000002",
+        ticker="NEWC",
+        company_name="NewCo Inc.",
+        form_type="S-1",
+        filing_date=date(2025, 5, 12),
+        accepted_at_utc=datetime(2025, 5, 12, 13, 0, 0, tzinfo=timezone.utc),
+        items=(),
+        headline=None,
+        full_text="OUR BUSINESS\nNewCo designs advanced networking ASICs.",
+        raw_sections={"body": "OUR BUSINESS\nNewCo designs advanced networking ASICs."},
+        exhibits=(
+            RawSecExhibit(
+                "EX-21.1",
+                "Subsidiaries of the Registrant",
+                "ex21.htm",
+                "Name of Subsidiary\tJurisdiction\nNewCo Taiwan Ltd.\tTaiwan\nNewCo Fab LLC\tDelaware\n",
+            ),
         ),
-    ]
+        source_url=None,
+    )
+    raw_8k = RawSecFiling(
+        accession_number="0003000003-25-000088",
+        cik="0003000003",
+        ticker="ACME",
+        company_name="Acme Corp.",
+        form_type="8-K",
+        filing_date=date(2025, 6, 2),
+        accepted_at_utc=datetime(2025, 6, 2, 16, 0, 0, tzinfo=timezone.utc),
+        items=("Item 1.01",),
+        headline=None,
+        full_text="Item 1.01 Entry into a Material Definitive Agreement.",
+        raw_sections={"body": "Item 1.01 Entry into a Material Definitive Agreement."},
+        exhibits=(
+            RawSecExhibit(
+                "EX-2.1",
+                "Agreement and Plan of Merger",
+                "ex2_1.htm",
+                "AGREEMENT AND PLAN OF MERGER\n\nBuyer and Target agree to divest the Toledo plant for FTC clearance.",
+            ),
+        ),
+        source_url=None,
+    )
+
+    drop_root = tmp_path / "phase2c_ca"
+    manifest_path, _ = emit_filings_staging_drop(
+        drop_root,
+        (raw_form10, raw_s1, raw_8k),
+        batch_id="phase2c-ca",
+        created_at_utc=datetime(2025, 6, 2, 16, 5, 0, tzinfo=timezone.utc),
+    )
+    form10, s1, f8k = load_staged_sec_filings(manifest_path)
+
     bundle10 = client.extract_corporate_action_bundle(form10, include_exhibit_10=True)
     assert bundle10["form"] == "10"
     assert "spinoff_tsa_overview" in bundle10["sections"]
@@ -247,42 +309,11 @@ def test_edgar_client_corporate_action_bundles_and_exhibit2_opt_in() -> None:
     assert bundle10["metadata"]["stated_target_close_date"] == "2025-04-01"
     assert len(bundle10["exhibit_10_contracts"]) == 1
 
-    # S-1 IPO with Exhibit 21 subsidiaries
-    s1 = MagicMock()
-    s1.form = "S-1"
-    s1.accession_number = "0002000002-25-000001"
-    s1.filing_date = "2025-05-12"
-    s1.acceptance_datetime = "2025-05-12T09:00:00-04:00"
-    s1.text.return_value = "OUR BUSINESS\nNewCo designs advanced networking ASICs."
-    s1.attachments = [
-        _make_attachment(
-            "EX-21.1",
-            "Subsidiaries of the Registrant",
-            "ex21.htm",
-            "Name of Subsidiary\tJurisdiction\nNewCo Taiwan Ltd.\tTaiwan\nNewCo Fab LLC\tDelaware\n",
-        ),
-    ]
     bundle_s1 = client.extract_corporate_action_bundle(s1)
     assert bundle_s1["form"] == "S-1"
     assert len(bundle_s1["subsidiaries"]) == 2
     assert bundle_s1["subsidiaries"][0]["name"] == "NewCo Taiwan Ltd."
 
-    # 8-K optional include_exhibit_2=True vs default False
-    f8k = MagicMock()
-    f8k.form = "8-K"
-    f8k.accession_number = "0003000003-25-000088"
-    f8k.filing_date = "2025-06-02"
-    f8k.acceptance_datetime = "2025-06-02T12:00:00-04:00"
-    f8k.items = ["Item 1.01"]
-    f8k.text.return_value = "Item 1.01 Entry into a Material Definitive Agreement."
-    f8k.attachments = [
-        _make_attachment(
-            "EX-2.1",
-            "Agreement and Plan of Merger",
-            "ex2_1.htm",
-            "AGREEMENT AND PLAN OF MERGER\n\nBuyer and Target agree to divest the Toledo plant for FTC clearance.",
-        ),
-    ]
     default_8k = client.extract_8k_record(f8k)
     assert "exhibit_2_plans" not in default_8k
     opt_in_8k = client.extract_8k_record(f8k, include_exhibit_2=True)

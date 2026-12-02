@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 from typing import Any, Dict, List
@@ -9,11 +10,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from collectors.sec import RawSecExhibit, RawSecFiling, emit_filings_staging_drop
 from ingestion.sec.canon import (
     get_default_harvest_forms,
     get_foreign_harvest_forms,
     is_termination_eligible_form,
 )
+from ingestion.sec.diode_reader import load_staged_sec_filings
 from ingestion.sec.exhibit_filters import ZoneBSecFilingExtractor
 from ingestion.sec.foreign import (
     DEFAULT_TIER1_FOREIGN_COUNTERPARTIES,
@@ -179,37 +182,78 @@ def test_international_company_name_normalization_and_diacritics() -> None:
     assert normalize_company_name("Texas Instruments as Supplier") == "texas instruments as supplier"
 
 
-def test_client_20f_40f_6k_and_exhibit8_extraction() -> None:
-    """ZoneBSecFilingExtractor extracts 20-F Items 3.D/4/5 + Exhibit 8, 40-F AIF, and English-filtered 6-K."""
+def test_client_20f_40f_6k_and_exhibit8_extraction(tmp_path: Path) -> None:
+    """ZoneBSecFilingExtractor extracts staged 20-F Items 3.D/4/5 + Exhibit 8 and 40-F English-filtered AIF."""
     client = ZoneBSecFilingExtractor()
 
-    # 1. Form 20-F with plain-text section fallback and Exhibit 8 attachment
-    fake_20f = MagicMock()
-    fake_20f.form = "20-F"
-    fake_20f.accession_number = "0001046179-24-000012"
-    fake_20f.filing_date = "2024-04-18"
-    fake_20f.report_date = "2023-12-31"
-    fake_20f.acceptance_datetime = "2024-04-18T08:15:00-04:00"
-    fake_20f.obj.return_value = None
-    fake_20f.text.return_value = (
-        "ITEM 3.D. RISK FACTORS\n"
-        "We rely on ASML Holding N.V. as sole-source supplier of EUV lithography tools.\n\n"
-        "ITEM 4. INFORMATION ON THE COMPANY\n"
-        "TSMC operates Fab 18 in Tainan supplying advanced 3nm wafers to Apple and NVIDIA.\n\n"
-        "ITEM 5. OPERATING AND FINANCIAL REVIEW AND PROSPECTS\n"
-        "Capital expenditures totaled US$30.4 billion in fiscal 2023.\n"
-    )
-    fake_20f.attachments = [
-        _FakeAtt(
-            "EX-8.1",
-            "List of Significant Subsidiaries",
-            "ex8-1.htm",
-            "TSMC Arizona Corporation    Delaware\nJapan Advanced Semiconductor Manufacturing K.K.    Japan\n",
+    raw_20f = RawSecFiling(
+        accession_number="0001046179-24-000012",
+        cik="0001046179",
+        ticker="TSM",
+        company_name="Taiwan Semiconductor Manufacturing Company Limited",
+        form_type="20-F",
+        filing_date=date(2024, 4, 18),
+        accepted_at_utc=datetime(2024, 4, 18, 12, 15, 0, tzinfo=timezone.utc),
+        items=(),
+        headline=None,
+        full_text=(
+            "ITEM 3.D. RISK FACTORS\n"
+            "We rely on ASML Holding N.V. as sole-source supplier of EUV lithography tools.\n\n"
+            "ITEM 4. INFORMATION ON THE COMPANY\n"
+            "TSMC operates Fab 18 in Tainan supplying advanced 3nm wafers to Apple and NVIDIA.\n\n"
+            "ITEM 5. OPERATING AND FINANCIAL REVIEW AND PROSPECTS\n"
+            "Capital expenditures totaled US$30.4 billion in fiscal 2023.\n"
         ),
-        _FakeAtt("EX-101.INS", "XBRL Instance", "tsm.xml", "ignored xml"),
-    ]
+        raw_sections={},
+        exhibits=(
+            RawSecExhibit(
+                "EX-8.1",
+                "List of Significant Subsidiaries",
+                "ex8-1.htm",
+                "TSMC Arizona Corporation    Delaware\nJapan Advanced Semiconductor Manufacturing K.K.    Japan\n",
+            ),
+            RawSecExhibit("EX-101.INS", "XBRL Instance", "tsm.xml", "ignored xml"),
+        ),
+        source_url=None,
+    )
+    raw_40f = RawSecFiling(
+        accession_number="0000895728-24-000010",
+        cik="0000895728",
+        ticker="ENB",
+        company_name="Enbridge Inc.",
+        form_type="40-F",
+        filing_date=date(2024, 2, 9),
+        accepted_at_utc=datetime(2024, 2, 9, 22, 10, 0, tzinfo=timezone.utc),
+        items=(),
+        headline=None,
+        full_text="Form 40-F Annual Report.",
+        raw_sections={"body": "Form 40-F Annual Report."},
+        exhibits=(
+            RawSecExhibit(
+                "EX-99.1",
+                "Annual Information Form",
+                "aif.htm",
+                (
+                    "ANNUAL INFORMATION FORM\n"
+                    "Enbridge Inc. operates the Mainline crude oil pipeline system delivering Canadian heavy crude "
+                    "to U.S. Midwest and Gulf Coast refineries.\n\n"
+                    "Communiqué de presse : La société annonce les résultats pour le trimestre clos dans le rapport trimestriel."
+                ),
+            ),
+        ),
+        source_url=None,
+    )
 
-    sec_20f = client.extract_20f_sections(fake_20f)
+    drop_root = tmp_path / "phase2c_foreign"
+    manifest_path, _ = emit_filings_staging_drop(
+        drop_root,
+        (raw_20f, raw_40f),
+        batch_id="phase2c-foreign",
+        created_at_utc=datetime(2024, 4, 18, 12, 20, 0, tzinfo=timezone.utc),
+    )
+    staged_20f, staged_40f = load_staged_sec_filings(manifest_path)
+
+    sec_20f = client.extract_20f_sections(staged_20f)
     assert sec_20f["form"] == "20-F"
     assert "EUV lithography" in sec_20f["item_3d_risk_factors"]
     assert "Fab 18" in sec_20f["item_4_company_info"]
@@ -217,27 +261,7 @@ def test_client_20f_40f_6k_and_exhibit8_extraction() -> None:
     assert len(sec_20f["subsidiaries"]) == 2
     assert sec_20f["subsidiaries"][0]["name"] == "TSMC Arizona Corporation"
 
-    # 2. Form 40-F with Exhibit 99.1 Annual Information Form (bilingual French stripped)
-    fake_40f = MagicMock()
-    fake_40f.form = "40-F"
-    fake_40f.accession_number = "0000895728-24-000010"
-    fake_40f.filing_date = "2024-02-09"
-    fake_40f.report_date = "2023-12-31"
-    fake_40f.acceptance_datetime = "2024-02-09T17:10:00-05:00"
-    fake_40f.attachments = [
-        _FakeAtt(
-            "EX-99.1",
-            "Annual Information Form",
-            "aif.htm",
-            (
-                "ANNUAL INFORMATION FORM\n"
-                "Enbridge Inc. operates the Mainline crude oil pipeline system delivering Canadian heavy crude "
-                "to U.S. Midwest and Gulf Coast refineries.\n\n"
-                "Communiqué de presse : La société annonce les résultats pour le trimestre clos dans le rapport trimestriel."
-            ),
-        )
-    ]
-    sec_40f = client.extract_40f_sections(fake_40f)
+    sec_40f = client.extract_40f_sections(staged_40f)
     assert sec_40f["form"] == "40-F"
     assert "Mainline crude oil pipeline" in sec_40f["annual_information_form"]
     assert "Communiqué de presse" not in sec_40f["annual_information_form"]

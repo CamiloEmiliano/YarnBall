@@ -2930,7 +2930,7 @@ def run_sec_ingestion(
             staging_root=staging_root,
         )
 
-    worker = EdgarWorker(pg_conn=pg_conn, memgraph_driver=memgraph_driver)
+    worker = EdgarWorker(pg_conn=pg_conn, memgraph_driver=memgraph_driver, staging_root=staging_root)
     results = {}
     for ticker in tickers:
         res = worker.process_company_10k(ticker)
@@ -2949,7 +2949,7 @@ def main():
     parser.add_argument(
         "--sync-cik",
         action="store_true",
-        help="Sync master CIK company registry from SEC.gov into PostgreSQL",
+        help="Sync master CIK company registry from staged Zone A manifest into PostgreSQL",
     )
     parser.add_argument(
         "--start-year",

@@ -51,6 +51,16 @@ class WindowedExhibit:
     was_truncated: bool
     source_mode: str  # "inline" or "sidecar"
 
+    @property
+    def document_type(self) -> str:
+        """Compatibility alias for Zone B offline exhibit extractors."""
+        return self.exhibit_type
+
+    @property
+    def document(self) -> str:
+        """Compatibility alias for Zone B offline exhibit extractors."""
+        return self.filename or ""
+
 
 @dataclass(frozen=True)
 class ZoneBSecFiling:
@@ -60,6 +70,54 @@ class ZoneBSecFiling:
     sections: Dict[str, str]
     exhibits: Tuple[WindowedExhibit, ...]
     truncated_sections: Tuple[str, ...]
+
+    @property
+    def form(self) -> str:
+        return self.envelope.form_type
+
+    @property
+    def accession_number(self) -> str:
+        return self.envelope.accession_number
+
+    @property
+    def filing_date(self) -> str:
+        return self.envelope.filing_date.isoformat()
+
+    @property
+    def report_date(self) -> str:
+        return self.envelope.filing_date.isoformat()
+
+    @property
+    def acceptance_datetime(self) -> Optional[str]:
+        if self.envelope.accepted_at_utc is None:
+            return None
+        return self.envelope.accepted_at_utc.isoformat()
+
+    @property
+    def items(self) -> List[str]:
+        return list(self.envelope.items)
+
+    @property
+    def cik(self) -> str:
+        return self.envelope.cik
+
+    @property
+    def company(self) -> str:
+        return self.envelope.company_name or ""
+
+    @property
+    def attachments(self) -> Tuple[WindowedExhibit, ...]:
+        return self.exhibits
+
+    def obj(self) -> Optional[Dict[str, str]]:
+        """Expose Zone B windowed section mapping to `ZoneBSecFilingExtractor`."""
+        return dict(self.sections) if self.sections else None
+
+    def text(self) -> str:
+        """Return primary narrative text for offline regex/section extractors."""
+        if "body" in self.sections and self.sections["body"]:
+            return self.sections["body"]
+        return "\n\n".join(v for v in self.sections.values() if v)
 
 
 def apply_zone_b_window(
