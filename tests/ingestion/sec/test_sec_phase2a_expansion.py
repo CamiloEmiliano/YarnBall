@@ -8,11 +8,11 @@ from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, patch
 
 from ingestion.sec.canon import is_high_signal_section
-from ingestion.sec.client import EdgarClient
 from ingestion.sec.disruption_gating import (
     DEFAULT_MAX_FILING_CHARS,
     assess_sec_8k_disruption,
 )
+from ingestion.sec.exhibit_filters import StagedSecDiodeClient, ZoneBSecFilingExtractor
 from ingestion.sec.harvester import EdgarWorker, HistoricalSECHarvester
 from ingestion.sec.parser import is_high_signal_gleaning_section, should_glean_chunk
 from ingestion.segmentation.chunker import FilingMetadata, FinancialSectionSegmenter
@@ -86,7 +86,7 @@ class _FakeFiling:
 
 def test_extract_10k_sections_captures_all_six_sections_and_amendment_form() -> None:
     """extract_10k_sections populates Items 1, 1A, 1C, 2, 3, 7 + Ex. 21 and preserves 10-K/A."""
-    client = EdgarClient()
+    client = ZoneBSecFilingExtractor()
     report = _DictBackedReport(
         {
             "Item 1C": "Board cybersecurity committee oversees vendor incident response.",
@@ -124,7 +124,7 @@ def test_extract_10k_sections_captures_all_six_sections_and_amendment_form() -> 
 
 def test_extract_10q_sections_part_qualified_disambiguation_and_segmentation() -> None:
     """extract_10q_sections uses part-qualified keys, excludes Part I Item 1 GAAP tables, and segments cleanly."""
-    client = EdgarClient()
+    client = ZoneBSecFilingExtractor()
     tenq_obj = _DictBackedReport(
         {
             "Part I, Item 1": "CONDENSED CONSOLIDATED BALANCE SHEETS $100,000,000 GAAP TABLE NOISE",
@@ -180,9 +180,9 @@ def test_extract_10q_sections_part_qualified_disambiguation_and_segmentation() -
     assert "TAIL_OPERATIONAL_SIGNAL" in fallback["text"]
 
 
-def test_fetch_recent_8k_extracts_exhibit_99_skips_xbrl_and_feeds_disruption_gate() -> None:
-    """fetch_recent_8k lifts cap to 50K, extracts EX-99.x, skips XBRL/binaries, supports 8-K/A, and gates disruptions."""
-    client = EdgarClient()
+def test_extract_8k_record_extracts_exhibit_99_skips_xbrl_and_feeds_disruption_gate() -> None:
+    """extract_8k_record lifts cap to 50K, extracts EX-99.x, skips XBRL/binaries, supports 8-K/A, and gates disruptions."""
+    client = StagedSecDiodeClient()
     primary_body = (
         "Item 8.01 Other Events.\n\n"
         + ("Routine regulatory filing cover framing. " * 400)
@@ -217,15 +217,7 @@ def test_fetch_recent_8k_extracts_exhibit_99_skips_xbrl_and_feeds_disruption_gat
         ],
     )
 
-    mock_company = MagicMock()
-    mock_company.get_filings.return_value = [filing_8ka]
-
-    with patch.object(client, "get_company", return_value=mock_company):
-        records = client.fetch_recent_8k("AAPL", year=2024, form_type="8-K/A")
-
-    mock_company.get_filings.assert_called_once_with(form="8-K/A")
-    assert len(records) == 1
-    rec = records[0]
+    rec = client.extract_8k_record(filing_8ka, form_type="8-K/A")
     assert rec["form"] == "8-K/A"
     assert len(rec["text"]) > 10_000  # No longer truncated at legacy 10K limit
     assert set(rec["exhibits"].keys()) == {"EX-99.1", "EX-99.2"}

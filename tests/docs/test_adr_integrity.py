@@ -23,8 +23,11 @@ INDEX_ROW_RE = re.compile(
 )
 HASH_LINK_RE = re.compile(r"\[`([0-9a-f]{7,40})`\]\(([^)]+)\)")
 
-# Historical decommissioned paths intentionally linked in ADRs (ADR-00016, ADR-00034)
+# Historical decommissioned paths intentionally linked in ADRs (ADR-00016, ADR-00034, ADR-00053)
 DECOMMISSIONED_ADR_LINKS: Dict[str, Tuple[str, ...]] = {
+    "ADR-00014-sec-8k-boilerplate-sanitization-gating--.md": (
+        "ingestion/sec/client.py",
+    ),
     "ADR-00016-decommission-legacy-chainlit-ui-frontend.md": (
         "interactive/",
         "tests/interactive/",
@@ -32,12 +35,34 @@ DECOMMISSIONED_ADR_LINKS: Dict[str, Tuple[str, ...]] = {
     ),
     "index.md": (
         "retrieval/shock_propagation.py",
+        "ingestion/sec/client.py",
     ),
     "ADR-00031-iterative-predicate-convergence-protocol.md": (
         "retrieval/shock_propagation.py",
     ),
     "ADR-00034-single-bi-read-facade-and-pipeline-merge.md": (
         "retrieval/shock_propagation.py",
+    ),
+    "ADR-00045-canonical-sec-edgar-filing-registry-----.md": (
+        "ingestion/sec/client.py",
+    ),
+    "ADR-00046-sec-core-sections-amendments-exhibit-991.md": (
+        "ingestion/sec/client.py",
+    ),
+    "ADR-00048-exhibit-10-contracts-and-xbrl-dio-priors.md": (
+        "ingestion/sec/client.py",
+    ),
+    "ADR-00049-foreign-sec-filings-20f-40f-6k-exhibit-8.md": (
+        "ingestion/sec/client.py",
+    ),
+    "ADR-00050-corporate-actions-spinoffs-ipos-exhibit2.md": (
+        "ingestion/sec/client.py",
+    ),
+    "ADR-00051-governance-raw-materials-distress-delist.md": (
+        "ingestion/sec/client.py",
+    ),
+    "ADR-00053-airgapped-two-zone-collectors-diode-arch.md": (
+        "ingestion/sec/client.py",
     ),
 }
 

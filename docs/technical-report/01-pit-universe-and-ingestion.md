@@ -190,7 +190,7 @@ $$z_i = \frac{\text{CAR}_i}{\hat{\sigma}_i \sqrt{\Delta t}}, \qquad \text{Polari
 
 #### Strict Historical-vs-Live Source Partitioning & Rate-Limited Streaming
 YarnBall enforces an explicit architectural wall between multi-year historical archives (`2018–2025+`) and live forward streaming:
-- **Historical & Dry-Run Grounding**: SEC EDGAR filings via `edgartools` ([`EdgarClient`](../../ingestion/sec/client.py)), daily OHLCV via `yfinance` ([`YahooFinanceClient`](../../ingestion/market/client.py)), local FNSPID Parquet news archives ([`HistoricalNewsIngestor`](../../ingestion/news/harvester.py)), and cached quarterly earnings call transcripts ([`EarningsTranscriptIngestor`](../../ingestion/transcripts/harvester.py)).
+- **Historical & Dry-Run Grounding**: SEC EDGAR filings ingested offline from Zone A staged diode manifests ([`diode_reader.py`](../../ingestion/sec/diode_reader.py), [`StagedSecDiodeClient`](../../ingestion/sec/exhibit_filters.py)), daily OHLCV via `yfinance` ([`YahooFinanceClient`](../../ingestion/market/client.py)), local FNSPID Parquet news archives ([`HistoricalNewsIngestor`](../../ingestion/news/harvester.py)), and cached quarterly earnings call transcripts ([`EarningsTranscriptIngestor`](../../ingestion/transcripts/harvester.py)).
 - **Live Forward Streaming Only**: [`fetch_finnhub`](../../ingestion/news/client.py) is strictly reserved for real-time forward ingestion (Finnhub's free tier lacks multi-year depth), throttled by a thread-safe continuous-refill [`TokenBucket`](../../ingestion/news/client.py) with capacity $B = 60$ (`capacity = 60`, `refill_seconds = 60`) and refill rate $r = 1.0\text{ token/s}$:
 
   $$b(t) = \min\!\big(B,\; b(t_0) + r\,(t - t_0)\big) \tag{1.7}$$
@@ -245,7 +245,8 @@ Every `<package>.<module>:<symbol>` anchor below is AST-verified by [`tests/docs
 | [`ingestion/__init__.py`](../../ingestion/__init__.py) & [`ingestion/task_runner.py`](../../ingestion/task_runner.py) | `@ingest_task`, `run_all` | Task decorator registry and batch runner dispatching registered ingestion jobs. |
 | [`ingestion/segmentation/chunker.py`](../../ingestion/segmentation/chunker.py) | `FilingMetadata`, `FilingChunk`, `FinancialSectionSegmenter`, `estimate_token_count` | Section-aware `800`-token / `120`-overlap segmentation with immutable metadata headers. |
 | [`ingestion/sec/canon.py`](../../ingestion/sec/canon.py) | `SECFormType`, `SECForm8KItem`, `SEC_FORM_CANON`, `SEC_EXHIBIT_CANON`, `SEC_SECTION_CANON`, `is_termination_eligible_form`, `is_high_signal_section` | Zero-dependency single source of truth for all 33 SEC forms, 9 exhibits, 32 8-K items, 4-tier lattice & 39 section regexes ([ADR-00045](../decisions/ADR-00045-canonical-sec-edgar-filing-registry-----.md)). |
-| [`ingestion/sec/client.py`](../../ingestion/sec/client.py) | `EdgarClient`, `classify_exhibit_10_attachment`, `extract_operational_contract_clauses`, `download_filings_for_ticker` | `edgartools` transport wrapper fetching `10-K`/`10-K/A` (6 sections + `Exhibit 21` + opt-in `Exhibit 10`/`Exhibit 2`/`Exhibit 95`/`Exhibit 96`), part-qualified `10-Q`/`10-Q/A`, `8-K`/`8-K/A` + `Exhibit 99.x`, foreign `20-F`/`40-F`/`6-K` + `Exhibit 8`, corporate actions, and governance/distress filings ([ADR-00046](../decisions/ADR-00046-sec-core-sections-amendments-exhibit-991.md)). |
+| [`ingestion/sec/diode_reader.py`](../../ingestion/sec/diode_reader.py) | `load_verified_sec_manifest`, `load_staged_sec_filings`, `apply_zone_b_window`, `load_staged_company_tickers_json`, `load_staged_companyfacts_json` | Offline Zone B staging-diode reader verifying SHA-256 manifests, resolving $>100\text{ KiB}$ sidecar exhibits safely within the staging root, and applying YarnBall's `50_000`-char context window ([ADR-00053](../decisions/ADR-00053-airgapped-two-zone-collectors-diode-arch.md)). |
+| [`ingestion/sec/exhibit_filters.py`](../../ingestion/sec/exhibit_filters.py) | `ZoneBSecFilingExtractor`, `StagedSecDiodeClient`, `classify_exhibit_10_attachment`, `extract_operational_contract_clauses` | Offline Zone B analytical exhibit filter (`EX-10` allowlist/stoplist + 50k clause windowing) and filing bundle extractors for `10-K`/`10-Q`/`8-K`/`20-F`/`40-F`/`6-K`, corporate actions, and governance/distress filings with fail-fast rejection of outbound EDGAR calls ([ADR-00046](../decisions/ADR-00046-sec-core-sections-amendments-exhibit-991.md), [ADR-00053](../decisions/ADR-00053-airgapped-two-zone-collectors-diode-arch.md)). |
 | [`ingestion/sec/foreign.py`](../../ingestion/sec/foreign.py) | `ForeignCounterparty`, `DEFAULT_TIER1_FOREIGN_COUNTERPARTIES`, `filter_english_operational_text`, `sanitize_sec_6k_text`, `assess_sec_6k_disruption` | Isolated non-U.S. Tier-1 counterparty registry, SEC Rule 306 English/bilingual guard & zero-shock Form `6-K` disruption gating. |
 | [`ingestion/sec/corporate_actions.py`](../../ingestion/sec/corporate_actions.py) | `CorporateActionFamily`, `CorporateActionMetadata`, `classify_exhibit_2_attachment`, `extract_exhibit_2_operational_clauses`, `extract_corporate_action_sections` | Corporate-action family classifier, `Exhibit 2` pre-fetch filter & clause windowing, targeted prospectus/proxy section slicing, and non-leaking PiT metadata ([ADR-00050](../decisions/ADR-00050-corporate-actions-spinoffs-ipos-exhibit2.md)). |
 | [`ingestion/sec/governance_distress.py`](../../ingestion/sec/governance_distress.py) | `extract_def14a_governance_sections`, `extract_form_sd_summary`, `parse_exhibit_95_mine_safety`, `extract_exhibit_96_operational_clauses`, `parse_nt_late_filing`, `parse_form_25_delisting` | Layer-isolated `DEF 14A` proxy slicer (`GOVERNANCE_INTERLOCK`), `Form SD`/`Ex. 95`/`Ex. 96` raw-materials extractors, and `NT 10-K`/`NT 10-Q`/`Form 25` distress/delisting parsers ([ADR-00051](../decisions/ADR-00051-governance-raw-materials-distress-delist.md)). |
@@ -272,7 +273,7 @@ Every `<package>.<module>:<symbol>` anchor below is AST-verified by [`tests/docs
 ```mermaid
 %%{init: {"flowchart": {"htmlLabels": false, "wrappingWidth": 420, "padding": 20}}}%%
 flowchart TD
-    A["EdgarWorker: process_company_10k"] --> B["EdgarClient: fetch + extract_10k_sections"]
+    A["EdgarWorker: process_company_10k"] --> B["StagedSecDiodeClient: load + extract_10k_sections"]
     A --> C["EdgarEntityLinker: link_entity"]
     A --> D["persist_subsidiaries to sec_subsidiaries"]
     A --> E["temporal: actionable_session cutoff"]
@@ -339,8 +340,7 @@ flowchart TD
 .venv/bin/python -m universe.builder
 .venv/bin/python -m universe.sp500 --date 2022-09-15 --stats
 
-# 2. Download & ingest SEC filings into PostgreSQL document_chunks, kg_nodes/kg_edges & Memgraph
-.venv/bin/python -m ingestion.sec.client --tickers AAPL,NVDA,TSM --forms 10-K,8-K
+# 2. Ingest Zone A staged SEC filings into PostgreSQL document_chunks, kg_nodes/kg_edges & Memgraph
 .venv/bin/python -m ingestion.sec.harvester --tickers AAPL,NVDA
 
 # 3. Resumable checkpointed 800-token chunk re-extraction across S&P 500 filings

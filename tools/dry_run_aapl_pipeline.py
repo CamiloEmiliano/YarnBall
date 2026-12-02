@@ -31,7 +31,7 @@ try:
 except ImportError:
     pass
 
-from ingestion.sec import EdgarClient, HistoricalSECHarvester
+from ingestion.sec import HistoricalSECHarvester
 from ingestion.market import MarketContextIntegrator
 from sft_pipeline import (
     ManifoldSample,

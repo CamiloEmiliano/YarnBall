@@ -1,17 +1,26 @@
 """
-Unit tests for EdgarClient and 10-K section parsing.
+Unit tests for Zone B offline SEC extractors, StagedSecDiodeClient, and 10-K section parsing.
 """
 
+from pathlib import Path
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
-from ingestion.sec import EdgarClient, DEFAULT_SP500_BENCHMARK
+from ingestion.sec import (
+    DEFAULT_SP500_BENCHMARK,
+    StagedSecDiodeClient,
+    ZoneBSecFilingExtractor,
+)
 
 
-class TestEdgarClient(unittest.TestCase):
-    def test_client_init(self):
-        client = EdgarClient(user_agent="TestAgent test@test.org")
-        self.assertEqual(client.user_agent, "TestAgent test@test.org")
+class TestZoneBSecExtractor(unittest.TestCase):
+    def test_diode_client_init_and_forbids_outbound(self):
+        client = StagedSecDiodeClient(staging_root=Path("/tmp/zone_a_drop"))
+        self.assertEqual(client.staging_root, Path("/tmp/zone_a_drop"))
+        with self.assertRaisesRegex(RuntimeError, "Zone B"):
+            client.get_company("AAPL")
+        with self.assertRaisesRegex(RuntimeError, "Zone B"):
+            client.fetch_10k_filings("AAPL")
 
     def test_default_sp500_benchmark_list(self):
         self.assertGreaterEqual(len(DEFAULT_SP500_BENCHMARK), 50)
@@ -20,7 +29,7 @@ class TestEdgarClient(unittest.TestCase):
         self.assertIn("NVDA", DEFAULT_SP500_BENCHMARK)
 
     def test_parse_subsidiaries_text(self):
-        client = EdgarClient()
+        extractor = ZoneBSecFilingExtractor()
         raw_text = """
         Subsidiaries of Apple Inc.
         Apple Operations International\tIreland
@@ -28,14 +37,14 @@ class TestEdgarClient(unittest.TestCase):
         Beats Electronics LLC\tDelaware, USA
         Claris International Inc.\tCalifornia, USA
         """
-        subs = client._parse_subsidiaries_text(raw_text)
+        subs = extractor._parse_subsidiaries_text(raw_text)
         self.assertGreaterEqual(len(subs), 4)
         names = [s["name"] for s in subs]
         self.assertIn("Apple Operations International", names)
         self.assertIn("Beats Electronics LLC", names)
 
     def test_extract_10k_sections_mock(self):
-        client = EdgarClient()
+        extractor = ZoneBSecFilingExtractor()
         mock_filing = MagicMock()
         mock_filing.accession_number = "0000320193-24-000106"
         mock_filing.filing_date = "2024-11-01"
@@ -52,7 +61,7 @@ class TestEdgarClient(unittest.TestCase):
         mock_att.text.return_value = "Apple Sales International\tIreland\nApple Japan Inc.\tJapan"
         mock_filing.attachments = [mock_att]
 
-        sections = client.extract_10k_sections(mock_filing)
+        sections = extractor.extract_10k_sections(mock_filing)
 
         self.assertEqual(sections["accession_number"], "0000320193-24-000106")
         self.assertEqual(sections["filing_date"], "2024-11-01")

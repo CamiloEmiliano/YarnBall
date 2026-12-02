@@ -3,7 +3,8 @@ SEC EDGAR Regulatory Disclosures Ingestion Subpackage.
 
 Modules:
 - `canon`: Zero-dependency canonical SEC EDGAR form, exhibit, 8-K item & section registry (ADR-00045)
-- `client`: `EdgarClient`, `DEFAULT_SP500_BENCHMARK`, operational Exhibit 10 filter & filing downloader
+- `exhibit_filters`: `DEFAULT_SP500_BENCHMARK`, operational Exhibit 10 filter, `ZoneBSecFilingExtractor` & offline `StagedSecDiodeClient` (ADR-00053)
+- `diode_reader`: Offline SHA-256 staging manifest verifier, sidecar resolver, and 50k Zone B context windowing (ADR-00053)
 - `foreign`: Foreign Private Issuer (`20-F`/`40-F`/`6-K`/`Exhibit 8`) registry, Rule 306 guard & 6-K gating (ADR-00049)
 - `xbrl`: Offline US-GAAP & IFRS XBRL `companyfacts` DIO & ASC 280 concentration priors store (ADR-00048)
 - `parser`: `EdgarEntityLinker`, `normalize_company_name`, section extractor, LLM prompts
@@ -37,12 +38,11 @@ from .canon import (
     is_termination_eligible_form,
     normalize_form_type,
 )
-from .client import (
+from .exhibit_filters import (
     DEFAULT_SP500_BENCHMARK,
-    EDGAR_AVAILABLE,
-    EdgarClient,
+    StagedSecDiodeClient,
+    ZoneBSecFilingExtractor,
     classify_exhibit_10_attachment,
-    download_filings_for_ticker,
     extract_operational_contract_clauses,
 )
 from .foreign import (
@@ -134,12 +134,11 @@ __all__ = [
     "get_section_patterns",
     "is_high_signal_section",
     "get_sec_provenance_confidence_map",
-    # Client
-    "EdgarClient",
+    # Exhibit Filters & Offline Diode Client (ADR-00048 / ADR-00053)
     "DEFAULT_SP500_BENCHMARK",
-    "EDGAR_AVAILABLE",
+    "StagedSecDiodeClient",
+    "ZoneBSecFilingExtractor",
     "classify_exhibit_10_attachment",
-    "download_filings_for_ticker",
     "extract_operational_contract_clauses",
     # Foreign Counterparties (ADR-00049)
     "DEFAULT_TIER1_FOREIGN_COUNTERPARTIES",

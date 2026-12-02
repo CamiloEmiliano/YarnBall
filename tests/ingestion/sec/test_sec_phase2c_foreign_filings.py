@@ -14,7 +14,7 @@ from ingestion.sec.canon import (
     get_foreign_harvest_forms,
     is_termination_eligible_form,
 )
-from ingestion.sec.client import EdgarClient
+from ingestion.sec.exhibit_filters import ZoneBSecFilingExtractor
 from ingestion.sec.foreign import (
     DEFAULT_TIER1_FOREIGN_COUNTERPARTIES,
     assess_sec_6k_disruption,
@@ -180,8 +180,8 @@ def test_international_company_name_normalization_and_diacritics() -> None:
 
 
 def test_client_20f_40f_6k_and_exhibit8_extraction() -> None:
-    """EdgarClient extracts 20-F Items 3.D/4/5 + Exhibit 8, 40-F AIF, and English-filtered 6-K."""
-    client = EdgarClient()
+    """ZoneBSecFilingExtractor extracts 20-F Items 3.D/4/5 + Exhibit 8, 40-F AIF, and English-filtered 6-K."""
+    client = ZoneBSecFilingExtractor()
 
     # 1. Form 20-F with plain-text section fallback and Exhibit 8 attachment
     fake_20f = MagicMock()

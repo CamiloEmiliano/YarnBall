@@ -18,7 +18,7 @@ from ingestion.sec.canon import (
     is_termination_eligible_form,
     normalize_form_type,
 )
-from ingestion.sec.client import EdgarClient
+from ingestion.sec.exhibit_filters import ZoneBSecFilingExtractor
 from ingestion.sec.corporate_actions import (
     CorporateActionFamily,
     classify_corporate_action_form,
@@ -212,8 +212,8 @@ def test_corporate_action_section_slicer_rule306_and_metadata() -> None:
 
 
 def test_edgar_client_corporate_action_bundles_and_exhibit2_opt_in() -> None:
-    """EdgarClient extracts Exhibit 2 plans, Form 10 Ex.99.1+TSA, and S-1/F-1 subsidiaries cleanly."""
-    client = EdgarClient()
+    """ZoneBSecFilingExtractor extracts Exhibit 2 plans, Form 10 Ex.99.1+TSA, and S-1/F-1 subsidiaries cleanly."""
+    client = ZoneBSecFilingExtractor()
 
     # Form 10 Spin-Off with Exhibit 99.1 Information Statement + Exhibit 10 TSA
     form10 = MagicMock()
@@ -268,7 +268,6 @@ def test_edgar_client_corporate_action_bundles_and_exhibit2_opt_in() -> None:
     assert bundle_s1["subsidiaries"][0]["name"] == "NewCo Taiwan Ltd."
 
     # 8-K optional include_exhibit_2=True vs default False
-    mock_company = MagicMock()
     f8k = MagicMock()
     f8k.form = "8-K"
     f8k.accession_number = "0003000003-25-000088"
@@ -284,13 +283,11 @@ def test_edgar_client_corporate_action_bundles_and_exhibit2_opt_in() -> None:
             "AGREEMENT AND PLAN OF MERGER\n\nBuyer and Target agree to divest the Toledo plant for FTC clearance.",
         ),
     ]
-    mock_company.get_filings.return_value = [f8k]
-    with patch.object(client, "get_company", return_value=mock_company):
-        default_8k = client.fetch_recent_8k("ACME", year=2025)
-        assert "exhibit_2_plans" not in default_8k[0]
-        opt_in_8k = client.fetch_recent_8k("ACME", year=2025, include_exhibit_2=True)
-        assert len(opt_in_8k[0]["exhibit_2_plans"]) == 1
-        assert opt_in_8k[0]["exhibit_2_plans"][0]["matched_category"] == "MERGER_PLAN"
+    default_8k = client.extract_8k_record(f8k)
+    assert "exhibit_2_plans" not in default_8k
+    opt_in_8k = client.extract_8k_record(f8k, include_exhibit_2=True)
+    assert len(opt_in_8k["exhibit_2_plans"]) == 1
+    assert opt_in_8k["exhibit_2_plans"][0]["matched_category"] == "MERGER_PLAN"
 
 
 def test_harvester_and_worker_corporate_action_opt_in_and_no_valid_to(tmp_path: Path) -> None:
@@ -318,8 +315,8 @@ def test_harvester_and_worker_corporate_action_opt_in_and_no_valid_to(tmp_path: 
         )
     ]
 
-    # Delegate extraction to real EdgarClient bundle logic while mocking transport
-    real_client = EdgarClient()
+    # Delegate extraction to real ZoneBSecFilingExtractor bundle logic while mocking transport
+    real_client = ZoneBSecFilingExtractor()
     mock_client.fetch_corporate_action_filings.return_value = [s4_filing]
     mock_client.extract_corporate_action_bundle.side_effect = real_client.extract_corporate_action_bundle
     mock_client.fetch_latest_10k.return_value = None

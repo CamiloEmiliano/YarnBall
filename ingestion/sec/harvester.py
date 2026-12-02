@@ -35,7 +35,13 @@ from .canon import (
     is_termination_eligible_form,
     normalize_form_type,
 )
-from .client import EdgarClient, DEFAULT_SP500_BENCHMARK
+from .diode_reader import ZoneBSecFiling, load_staged_sec_filings
+from .disruption_gating import DEFAULT_MAX_FILING_CHARS
+from .exhibit_filters import (
+    DEFAULT_SP500_BENCHMARK,
+    StagedSecDiodeClient,
+    ZoneBSecFilingExtractor,
+)
 from .foreign import (
     ForeignCounterparty,
     assess_sec_6k_disruption,
@@ -60,13 +66,28 @@ class HistoricalSECHarvester:
     def __init__(
         self,
         output_dir: Path = DEFAULT_OUTPUT_DIR,
-        client: Optional[EdgarClient] = None,
-        rate_limit_delay_sec: float = 0.1,  # 10 req/s compliance
+        client: Optional[Any] = None,
+        rate_limit_delay_sec: float = 0.1,  # retained for legacy caller compatibility
+        staging_root: Optional[str | Path] = None,
     ):
         self.output_dir = Path(output_dir)
-        self.client = client or EdgarClient()
+        self.staging_root: Optional[Path] = Path(staging_root) if staging_root is not None else None
+        self.client: Any = client or StagedSecDiodeClient(staging_root=self.staging_root)
         self.universe_manager = SP500UniverseManager()
         self.rate_limit_delay = rate_limit_delay_sec
+
+    def load_staged_manifest(
+        self,
+        manifest_path: str | Path,
+        *,
+        max_chars: int = DEFAULT_MAX_FILING_CHARS,
+    ) -> Tuple[ZoneBSecFiling, ...]:
+        """Consume a SHA-256-verified `collectors.sec` staging drop strictly offline (ADR-00053)."""
+        return load_staged_sec_filings(
+            manifest_path,
+            staging_root=self.staging_root,
+            max_chars=max_chars,
+        )
 
     def harvest_ticker_history(
         self,
@@ -913,12 +934,33 @@ class HistoricalSECHarvester:
 class EdgarWorker:
     """End-to-End SEC EDGAR Filing Processor and Memgraph / PostgreSQL loader."""
 
-    def __init__(self, pg_conn=None, memgraph_driver=None):
+    def __init__(
+        self,
+        pg_conn=None,
+        memgraph_driver=None,
+        *,
+        client: Optional[Any] = None,
+        staging_root: Optional[str | Path] = None,
+    ):
         self.pg_conn = pg_conn
         self.driver = memgraph_driver or get_memgraph_driver()
-        self.client = EdgarClient()
+        self.staging_root: Optional[Path] = Path(staging_root) if staging_root is not None else None
+        self.client: Any = client or StagedSecDiodeClient(staging_root=self.staging_root)
         self.linker = EdgarEntityLinker(pg_conn=self.pg_conn)
         self._gics_sector_index: Optional[Tuple[Dict[str, str], Dict[str, str]]] = None
+
+    def load_staged_manifest(
+        self,
+        manifest_path: str | Path,
+        *,
+        max_chars: int = DEFAULT_MAX_FILING_CHARS,
+    ) -> Tuple[ZoneBSecFiling, ...]:
+        """Load and 50k-window verified `collectors.sec` filings across the read-only diode."""
+        return load_staged_sec_filings(
+            manifest_path,
+            staging_root=self.staging_root,
+            max_chars=max_chars,
+        )
 
     def _resolve_gics_sector(
         self,

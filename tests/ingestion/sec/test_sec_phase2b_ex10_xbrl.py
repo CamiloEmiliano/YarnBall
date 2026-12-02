@@ -18,8 +18,8 @@ from contagion.parameters import (
     is_physical_inventory_gics_sector,
     resolve_edge_cascade_parameters,
 )
-from ingestion.sec.client import (
-    EdgarClient,
+from ingestion.sec.exhibit_filters import (
+    ZoneBSecFilingExtractor,
     classify_exhibit_10_attachment,
     extract_operational_contract_clauses,
 )
@@ -372,7 +372,7 @@ def test_exhibit_10_clause_windowing_and_pre_fetch_gate() -> None:
     fake_filing = MagicMock()
     fake_filing.attachments = [rejected_comp, accepted_supply]
 
-    client = EdgarClient()
+    client = ZoneBSecFilingExtractor()
     contracts = client.extract_exhibit_10_contracts(fake_filing)
     assert rejected_comp.text_calls == 0
     assert accepted_supply.text_calls == 1

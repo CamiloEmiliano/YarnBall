@@ -1,26 +1,20 @@
-"""
-SEC EDGAR Client Wrapper using `edgartools`.
+"""Zone B Offline SEC Exhibit Filters & Domain Filing Bundle Extractors (ADR-00053 Stage 5a-sec-3).
 
-Provides standardized methods to:
-- Authenticate / set identity with SEC EDGAR
-- Fetch 10-K, 10-K/A, 10-Q, 10-Q/A, 8-K, 8-K/A, and opt-in Form 4 filings per `ingestion/sec/canon.py` (ADR-00045 / ADR-00046)
-- Extract structured 10-K/10-K/A sections (Items 1, 1A, 1C, 2, 3, 7, Exhibit 21)
-- Extract part-qualified 10-Q/10-Q/A narrative sections (Part I Items 2 & 3, Part II Items 1 & 1A)
-- Extract attached Form 8-K/8-K/A Exhibit 99.x press releases independently bounded at `DEFAULT_MAX_FILING_CHARS`
-- CLI utility for targeted filing downloads
+Retains strictly YarnBall's offline Zone B analytical filtering and filing bundle extraction:
+- Supply-chain Exhibit 10 allowlist/stoplist gating (`classify_exhibit_10_attachment`)
+- 50k operational contract clause windowing (`extract_operational_contract_clauses`)
+- Offline filing-object bundle extractors (`ZoneBSecFilingExtractor`)
+- Offline diode adapter (`StagedSecDiodeClient`) rejecting any outbound EDGAR network calls
+
+Zero `edgartools` / `edgar` imports, zero outbound HTTP, and zero `sec.gov` calls.
 """
 
 from __future__ import annotations
 
-import argparse
-import json
 import logging
-import os
 from pathlib import Path
 import re
-import subprocess
-import sys
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, NoReturn, Optional, Sequence, Tuple, Union
 
 from .canon import (
     SECFormType,
@@ -36,6 +30,7 @@ from .corporate_actions import (
     extract_corporate_action_sections,
     extract_exhibit_2_operational_clauses,
 )
+from .diode_reader import ZoneBSecFiling, load_staged_sec_filings
 from .disruption_gating import DEFAULT_MAX_FILING_CHARS
 from .foreign import filter_english_operational_text, sanitize_sec_6k_text
 from .governance_distress import (
@@ -48,6 +43,17 @@ from .governance_distress import (
     parse_form_25_delisting,
     parse_nt_late_filing,
 )
+
+logger = logging.getLogger("ingestion.sec.exhibit_filters")
+
+# Default S&P 500 benchmark seed tickers for testing and focused graph construction
+DEFAULT_SP500_BENCHMARK = [
+    "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "BRK.B", "UNH", "JNJ",
+    "JPM", "V", "PG", "MA", "HD", "CVX", "MRK", "ABBV", "PEP", "KO",
+    "BAC", "COST", "AVGO", "TMO", "CSCO", "MCD", "WMT", "ABT", "ACN", "DIS",
+    "LIN", "ADBE", "NFLX", "TXN", "PM", "AMD", "QCOM", "VZ", "CRM", "NKE",
+    "INTC", "BMY", "WFC", "COP", "RTX", "HON", "IBM", "AMGN", "GE", "CAT",
+]
 
 # ==============================================================================
 # Operational Exhibit 10 Classification & Clause Windowing (ADR-00048)
@@ -289,105 +295,19 @@ def extract_operational_contract_clauses(
         combined = combined[:max_chars].rstrip()
     return combined
 
-try:
-    os.environ.setdefault("EDGAR_LOCAL_DATA_DIR", "/tmp/edgar")
-    Path("/tmp/edgar").mkdir(parents=True, exist_ok=True)
-    from edgar import Company, Filing, get_filings, set_identity
-    EDGAR_AVAILABLE = True
-except (ImportError, OSError):
-    Company = None  # type: ignore[assignment,misc,no-redef]
-    Filing = None  # type: ignore[assignment,misc,no-redef]
-    get_filings = None  # type: ignore[assignment,no-redef]
-    set_identity = None  # type: ignore[assignment,no-redef]
-    EDGAR_AVAILABLE = False
+class ZoneBSecFilingExtractor:
+    """Pure offline Zone B SEC filing section, exhibit, and bundle extractor (zero network calls)."""
 
-logger = logging.getLogger("ingestion.sec.client")
-
-# Default S&P 500 benchmark seed tickers for testing and focused graph construction
-DEFAULT_SP500_BENCHMARK = [
-    "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "BRK.B", "UNH", "JNJ",
-    "JPM", "V", "PG", "MA", "HD", "CVX", "MRK", "ABBV", "PEP", "KO",
-    "BAC", "COST", "AVGO", "TMO", "CSCO", "MCD", "WMT", "ABT", "ACN", "DIS",
-    "LIN", "ADBE", "NFLX", "TXN", "PM", "AMD", "QCOM", "VZ", "CRM", "NKE",
-    "INTC", "BMY", "WFC", "COP", "RTX", "HON", "IBM", "AMGN", "GE", "CAT"
-]
-
-
-class EdgarClient:
-    """Wrapper around `edgartools` with error handling, rate limiting, and section extraction."""
-
-    def __init__(self, user_agent: Optional[str] = None):
-        self.user_agent = user_agent or os.getenv("SEC_EDGAR_USER_AGENT", "").strip().strip('"').strip("'")
-        if EDGAR_AVAILABLE and self.user_agent:
-            try:
-                set_identity(self.user_agent)
-                logger.info(f"Initialized SEC Edgar identity: {self.user_agent}")
-            except Exception as e:
-                logger.warning(f"Could not set edgartools identity: {e}")
-        else:
-            logger.warning("edgartools is not installed; EdgarClient will operate in stub mode.")
-
-    def get_company(self, ticker_or_cik: str) -> Optional[Any]:
-        """Fetch Company object via edgartools."""
-        if not EDGAR_AVAILABLE:
-            return None
-        try:
-            return Company(ticker_or_cik)
-        except Exception as e:
-            logger.error(f"Failed to load SEC Company for '{ticker_or_cik}': {e}")
-            return None
-
-    def fetch_10k_filings(
-        self,
-        ticker_or_cik: str,
-        year: Optional[int] = None,
-        *,
-        form_type: str = SECFormType.FORM_10K.value,
-        limit: int = 2,
-    ) -> List[Any]:
-        """Retrieve 10-K or 10-K/A filings for a company, optionally filtered by year (ADR-00046)."""
-        company = self.get_company(ticker_or_cik)
-        if not company:
-            return []
-
-        canonical_form = normalize_form_type(form_type, default=SECFormType.FORM_10K.value)
-        matched: List[Any] = []
-        try:
-            filings = company.get_filings(form=canonical_form)
-            if not filings:
-                return []
-            for filing in filings:
-                if year is not None:
-                    filing_date = str(getattr(filing, "filing_date", ""))
-                    report_date = str(getattr(filing, "report_date", ""))
-                    if str(year) not in filing_date and str(year) not in report_date:
-                        continue
-                matched.append(filing)
-                if len(matched) >= limit:
-                    break
-        except Exception as e:
-            logger.error(f"Error fetching {canonical_form} for '{ticker_or_cik}': {e}")
-        return matched
-
-    def fetch_latest_10k(self, ticker_or_cik: str, year: Optional[int] = None) -> Optional[Any]:
-        """Retrieve the latest or year-specific 10-K filing."""
-        company = self.get_company(ticker_or_cik)
-        if not company:
-            return None
-
-        try:
-            filings = company.get_filings(form=SECFormType.FORM_10K.value)
-            if not filings:
-                return None
-            if year:
-                # Filter filings by filing date / fiscal year
-                for filing in filings:
-                    if str(year) in str(filing.filing_date) or str(year) in str(filing.report_date):
-                        return filing
-            return filings[0]
-        except Exception as e:
-            logger.error(f"Error fetching 10-K for '{ticker_or_cik}': {e}")
-            return None
+    _EXCLUDED_EXHIBIT_TYPES_RE = _EXCLUDED_EXHIBIT_TYPES_RE
+    _EXCLUDED_EXHIBIT_EXTS = _EXCLUDED_EXHIBIT_EXTS
+    _EXHIBIT_8_TYPE_RE = re.compile(r"^EX[- \t]?8(?:\.(\d+))?\b", re.IGNORECASE)
+    _EXHIBIT_8_DESC_RE = re.compile(r"\bexhibit\s*8(?:\.(\d+))?\b", re.IGNORECASE)
+    _EXHIBIT_99_TYPE_RE = re.compile(r"^EX[- \t]?99(?:\.(\d+))?\b", re.IGNORECASE)
+    _EXHIBIT_99_DESC_RE = re.compile(r"\bexhibit\s*99(?:\.(\d+))?\b", re.IGNORECASE)
+    _FORM_20F_SECTION_BOUNDARY_RE = re.compile(
+        r"(?:\n|^)\s*(ITEM\s+(?:3\.?D|4A?|5|6|7|8)\b[^\n]*)",
+        re.IGNORECASE,
+    )
 
     @staticmethod
     def _coerce_section_text(value: Any) -> str:
@@ -586,17 +506,6 @@ class EdgarClient:
                     results.append({"name": name, "jurisdiction": "Unknown"})
         return results
 
-    _EXCLUDED_EXHIBIT_TYPES_RE = _EXCLUDED_EXHIBIT_TYPES_RE
-    _EXCLUDED_EXHIBIT_EXTS = _EXCLUDED_EXHIBIT_EXTS
-    _EXHIBIT_8_TYPE_RE = re.compile(r"^EX[- \t]?8(?:\.(\d+))?\b", re.IGNORECASE)
-    _EXHIBIT_8_DESC_RE = re.compile(r"\bexhibit\s*8(?:\.(\d+))?\b", re.IGNORECASE)
-    _EXHIBIT_99_TYPE_RE = re.compile(r"^EX[- \t]?99(?:\.(\d+))?\b", re.IGNORECASE)
-    _EXHIBIT_99_DESC_RE = re.compile(r"\bexhibit\s*99(?:\.(\d+))?\b", re.IGNORECASE)
-    _FORM_20F_SECTION_BOUNDARY_RE = re.compile(
-        r"(?:\n|^)\s*(ITEM\s+(?:3\.?D|4A?|5|6|7|8)\b[^\n]*)",
-        re.IGNORECASE,
-    )
-
     def extract_exhibit_8_subsidiaries(self, filing: Any) -> List[Dict[str, str]]:
         """Find and parse Form 20-F / F-1 Exhibit 8 significant subsidiaries attachments (ADR-00049)."""
         subsidiaries: List[Dict[str, str]] = []
@@ -636,39 +545,6 @@ class EdgarClient:
 
         return subsidiaries
 
-    def fetch_20f_filings(
-        self,
-        ticker_or_cik: str,
-        year: Optional[int] = None,
-        *,
-        form_type: str = SECFormType.FORM_20F.value,
-        limit: int = 2,
-    ) -> List[Any]:
-        """Retrieve Form 20-F or 20-F/A filings for a Foreign Private Issuer (ADR-00049)."""
-        company = self.get_company(ticker_or_cik)
-        if not company:
-            return []
-
-        canonical_form = normalize_form_type(form_type, default=SECFormType.FORM_20F.value)
-        matched: List[Any] = []
-        try:
-            filings = company.get_filings(form=canonical_form)
-            if not filings:
-                return []
-            for filing in filings:
-                if year is not None:
-                    filing_date = str(getattr(filing, "filing_date", ""))
-                    report_date = str(getattr(filing, "report_date", ""))
-                    if str(year) not in filing_date and str(year) not in report_date:
-                        continue
-                matched.append(filing)
-                if len(matched) >= limit:
-                    break
-        except Exception as e:
-            logger.error(f"Error fetching {canonical_form} for '{ticker_or_cik}': {e}")
-        return matched
-
-    @classmethod
     def _regex_extract_20f_sections(cls, raw_text: str) -> Dict[str, str]:
         """Fallback splitter extracting Item 3.D, Item 4, and Item 5 from plain Form 20-F text."""
         extracted = {
@@ -753,35 +629,6 @@ class EdgarClient:
 
         return result
 
-    def fetch_40f_filings(
-        self,
-        ticker_or_cik: str,
-        year: Optional[int] = None,
-        limit: int = 2,
-    ) -> List[Any]:
-        """Retrieve Canadian MJDS Form 40-F annual filings (ADR-00049)."""
-        company = self.get_company(ticker_or_cik)
-        if not company:
-            return []
-
-        matched: List[Any] = []
-        try:
-            filings = company.get_filings(form=SECFormType.FORM_40F.value)
-            if not filings:
-                return []
-            for filing in filings:
-                if year is not None:
-                    filing_date = str(getattr(filing, "filing_date", ""))
-                    report_date = str(getattr(filing, "report_date", ""))
-                    if str(year) not in filing_date and str(year) not in report_date:
-                        continue
-                matched.append(filing)
-                if len(matched) >= limit:
-                    break
-        except Exception as e:
-            logger.error(f"Error fetching 40-F for '{ticker_or_cik}': {e}")
-        return matched
-
     def extract_40f_sections(
         self,
         filing: Any,
@@ -833,68 +680,6 @@ class EdgarClient:
             logger.warning(f"Error extracting sections from {canonical_form} filing: {e}")
 
         return result
-
-    def fetch_recent_6k(
-        self,
-        ticker_or_cik: str,
-        limit: int = 10,
-        year: Optional[int] = None,
-        *,
-        include_exhibits: bool = True,
-        max_chars: int = DEFAULT_MAX_FILING_CHARS,
-    ) -> List[Dict[str, Any]]:
-        """Fetch Form 6-K Foreign Private Issuer current reports with Rule 306 English filtering (ADR-00049)."""
-        company = self.get_company(ticker_or_cik)
-        if not company:
-            return []
-
-        results: List[Dict[str, Any]] = []
-        try:
-            filings = company.get_filings(form=SECFormType.FORM_6K.value)
-            if not filings:
-                return []
-            count = 0
-            for filing in filings:
-                filing_date_str = str(getattr(filing, "filing_date", ""))
-                if year and str(year) not in filing_date_str:
-                    continue
-                raw_text = self._coerce_section_text(filing)
-                sanitized_primary, _, primary_lang = sanitize_sec_6k_text(raw_text, max_chars=max_chars)
-                raw_exhibits = (
-                    self.extract_exhibit_99_attachments(filing, max_chars=max_chars)
-                    if include_exhibits
-                    else {}
-                )
-                exhibits: Dict[str, str] = {}
-                exhibit_usable = False
-                for ex_key, ex_val in raw_exhibits.items():
-                    clean_ex, _, ex_lang = sanitize_sec_6k_text(ex_val, max_chars=max_chars)
-                    if clean_ex and ex_lang.is_usable_english:
-                        exhibits[ex_key] = clean_ex
-                        exhibit_usable = True
-
-                is_usable = primary_lang.is_usable_english or exhibit_usable
-                record: Dict[str, Any] = {
-                    "accession_number": getattr(filing, "accession_number", getattr(filing, "accession_no", "UNKNOWN")),
-                    "filing_date": filing_date_str,
-                    "acceptance_datetime": self._extract_acceptance_datetime(filing),
-                    "form": SECFormType.FORM_6K.value,
-                    "text": sanitized_primary,
-                    "exhibits": exhibits,
-                    "is_usable_english": is_usable,
-                    "latin_letter_ratio": primary_lang.latin_letter_ratio,
-                }
-                if "EX-99.1" in exhibits:
-                    record["exhibit_99_1"] = exhibits["EX-99.1"]
-                elif exhibits:
-                    record["exhibit_99_1"] = next(iter(exhibits.values()))
-                results.append(record)
-                count += 1
-                if count >= limit:
-                    break
-        except Exception as e:
-            logger.error(f"Error fetching 6-K for '{ticker_or_cik}': {e}")
-        return results
 
     def extract_exhibit_10_contracts(
         self,
@@ -1027,61 +812,6 @@ class EdgarClient:
             logger.debug(f"Exhibit 2 extraction error: {e}")
 
         return plans
-
-    def fetch_corporate_action_filings(
-        self,
-        ticker_or_cik: str,
-        *,
-        forms: Optional[Sequence[str]] = None,
-        year: Optional[int] = None,
-        limit: int = 5,
-    ) -> List[Any]:
-        """Fetch opt-in corporate action filings (Form 10, S-1, F-1, S-4, F-4, DEFM14A, SC TO-T, SC 14D-9)."""
-        company = self.get_company(ticker_or_cik)
-        if not company:
-            return []
-
-        allowed = set(get_corporate_action_harvest_forms())
-        requested = (
-            [normalize_form_type(f) for f in forms]
-            if forms is not None
-            else list(get_corporate_action_harvest_forms())
-        )
-        canonical_forms = [f for f in requested if f in allowed]
-        if not canonical_forms:
-            return []
-
-        edgar_queries: List[str] = []
-        for form_code in canonical_forms:
-            if form_code == SECFormType.FORM_10.value:
-                edgar_queries.extend(["10-12B", "10-12G", "10"])
-            else:
-                edgar_queries.append(form_code)
-
-        collected: List[Any] = []
-        seen_accessions: set[str] = set()
-        for q_form in edgar_queries:
-            try:
-                filings = company.get_filings(form=q_form)
-                if not filings:
-                    continue
-                for filing in filings:
-                    filing_date_str = str(getattr(filing, "filing_date", ""))
-                    if year and str(year) not in filing_date_str:
-                        continue
-                    acc_num = str(
-                        getattr(filing, "accession_number", getattr(filing, "accession_no", ""))
-                    )
-                    if acc_num and acc_num in seen_accessions:
-                        continue
-                    if acc_num:
-                        seen_accessions.add(acc_num)
-                    collected.append(filing)
-                    if len(collected) >= limit:
-                        return collected
-            except Exception as e:
-                logger.debug(f"Error fetching corporate action form {q_form} for '{ticker_or_cik}': {e}")
-        return collected
 
     def extract_corporate_action_bundle(
         self,
@@ -1292,61 +1022,6 @@ class EdgarClient:
 
         return reports
 
-    def fetch_governance_distress_filings(
-        self,
-        ticker_or_cik: str,
-        *,
-        forms: Optional[Sequence[str]] = None,
-        year: Optional[int] = None,
-        limit: int = 5,
-    ) -> List[Any]:
-        """Fetch opt-in Phase 2d filings (DEF 14A, SD, NT 10-K, NT 10-Q, Form 25)."""
-        company = self.get_company(ticker_or_cik)
-        if not company:
-            return []
-
-        allowed = set(get_governance_distress_harvest_forms())
-        requested = (
-            [normalize_form_type(f) for f in forms]
-            if forms is not None
-            else list(get_governance_distress_harvest_forms())
-        )
-        canonical_forms = [f for f in requested if f in allowed]
-        if not canonical_forms:
-            return []
-
-        edgar_queries: List[str] = []
-        for form_code in canonical_forms:
-            if form_code == SECFormType.FORM_25.value:
-                edgar_queries.extend(["25", "25-NSE"])
-            else:
-                edgar_queries.append(form_code)
-
-        collected: List[Any] = []
-        seen_accessions: set[str] = set()
-        for q_form in edgar_queries:
-            try:
-                filings = company.get_filings(form=q_form)
-                if not filings:
-                    continue
-                for filing in filings:
-                    filing_date_str = str(getattr(filing, "filing_date", ""))
-                    if year and str(year) not in filing_date_str:
-                        continue
-                    acc_num = str(
-                        getattr(filing, "accession_number", getattr(filing, "accession_no", ""))
-                    )
-                    if acc_num and acc_num in seen_accessions:
-                        continue
-                    if acc_num:
-                        seen_accessions.add(acc_num)
-                    collected.append(filing)
-                    if len(collected) >= limit:
-                        return collected
-            except Exception as e:
-                logger.debug(f"Error fetching Phase 2d form {q_form} for '{ticker_or_cik}': {e}")
-        return collected
-
     def extract_governance_distress_bundle(
         self,
         filing: Any,
@@ -1477,77 +1152,47 @@ class EdgarClient:
 
         return exhibits
 
-    def fetch_recent_8k(
+    def extract_8k_record(
         self,
-        ticker_or_cik: str,
-        limit: int = 5,
-        year: Optional[int] = None,
+        filing: Any,
         *,
-        form_type: str = SECFormType.FORM_8K.value,
-        include_exhibits: bool = True,
-        include_exhibit_10: bool = False,
+        form_type: Optional[str] = None,
         include_exhibit_2: bool = False,
         max_chars: int = DEFAULT_MAX_FILING_CHARS,
-    ) -> List[Dict[str, Any]]:
-        """Fetch recent or year-specific Form 8-K / 8-K/A filings with attached Exhibit 99.x press releases."""
-        company = self.get_company(ticker_or_cik)
-        if not company:
-            return []
+    ) -> Dict[str, Any]:
+        """Extract a normalized offline Form 8-K or 8-K/A record with EX-99.x and opt-in EX-2 plans."""
+        raw_form = getattr(filing, "form", None) or form_type
+        canonical_form = (
+            normalize_form_type(raw_form, default=SECFormType.FORM_8K.value)
+            if isinstance(raw_form, str)
+            else SECFormType.FORM_8K.value
+        )
+        raw_text = self._coerce_section_text(filing)
+        bounded_text = raw_text[:max_chars] if max_chars > 0 else raw_text
+        raw_items = getattr(filing, "items", None)
+        if isinstance(raw_items, (list, tuple)):
+            items = [str(item) for item in raw_items if item is not None]
+        elif raw_items:
+            items = [str(raw_items)]
+        else:
+            items = []
 
-        canonical_form = normalize_form_type(form_type, default=SECFormType.FORM_8K.value)
-        results: List[Dict[str, Any]] = []
-        try:
-            filings = company.get_filings(form=canonical_form)
-            if not filings:
-                return []
-            count = 0
-            for filing in filings:
-                filing_date_str = str(getattr(filing, "filing_date", ""))
-                if year and str(year) not in filing_date_str:
-                    continue
-                raw_text = self._coerce_section_text(filing)
-                bounded_text = raw_text[:max_chars] if max_chars > 0 else raw_text
-                exhibits = (
-                    self.extract_exhibit_99_attachments(filing, max_chars=max_chars)
-                    if include_exhibits
-                    else {}
-                )
-                raw_filing_form = getattr(filing, "form", None)
-                resolved_form = (
-                    normalize_form_type(raw_filing_form, default=canonical_form)
-                    if isinstance(raw_filing_form, str)
-                    else canonical_form
-                )
-                record: Dict[str, Any] = {
-                    "accession_number": getattr(filing, "accession_number", getattr(filing, "accession_no", "UNKNOWN")),
-                    "filing_date": filing_date_str,
-                    "acceptance_datetime": self._extract_acceptance_datetime(filing),
-                    "form": resolved_form,
-                    "items": getattr(filing, "items", []),
-                    "text": bounded_text,
-                    "exhibits": exhibits,
-                }
-                if "EX-99.1" in exhibits:
-                    record["exhibit_99_1"] = exhibits["EX-99.1"]
-                elif exhibits:
-                    record["exhibit_99_1"] = next(iter(exhibits.values()))
-                if include_exhibit_10:
-                    record["exhibit_10_contracts"] = self.extract_exhibit_10_contracts(
-                        filing,
-                        max_chars=max_chars,
-                    )
-                if include_exhibit_2:
-                    record["exhibit_2_plans"] = self.extract_exhibit_2_plans(
-                        filing,
-                        max_chars=max_chars,
-                    )
-                results.append(record)
-                count += 1
-                if count >= limit:
-                    break
-        except Exception as e:
-            logger.error(f"Error fetching {canonical_form} for '{ticker_or_cik}': {e}")
-        return results
+        exhibits = self.extract_exhibit_99_attachments(filing, max_chars=max_chars)
+        exhibit_99_1 = exhibits.get("EX-99.1") or (next(iter(exhibits.values())) if exhibits else "")
+
+        rec: Dict[str, Any] = {
+            "accession_number": getattr(filing, "accession_number", getattr(filing, "accession_no", "UNKNOWN")),
+            "filing_date": str(getattr(filing, "filing_date", "")),
+            "acceptance_datetime": self._extract_acceptance_datetime(filing),
+            "form": canonical_form,
+            "items": items,
+            "text": bounded_text,
+            "exhibits": exhibits,
+            "exhibit_99_1": exhibit_99_1,
+        }
+        if include_exhibit_2:
+            rec["exhibit_2_plans"] = self.extract_exhibit_2_plans(filing, max_chars=max_chars)
+        return rec
 
     def extract_10q_sections(
         self,
@@ -1612,217 +1257,78 @@ class EdgarClient:
 
         return result
 
-    def fetch_10q_filings(
+_OUTBOUND_PROHIBITED_MSG = (
+    "Outbound SEC EDGAR fetching is prohibited in Zone B (ADR-00053). "
+    "Collect filings in Zone A via standalone `collectors.sec.EdgarClient` and consume "
+    "SHA-256-verified drops via `ingestion.sec.diode_reader.load_staged_sec_filings`."
+)
+
+
+class StagedSecDiodeClient(ZoneBSecFilingExtractor):
+    """Offline Zone B adapter replacing live `EdgarClient` inside `graphrag_finance` (ADR-00053).
+
+    Inherits all deterministic offline bundle extractors from `ZoneBSecFilingExtractor` and
+    loads verified `collectors.sec` drops from `staging_root`, while failing fast on any
+    attempt to issue outbound EDGAR network requests from Zone B.
+    """
+
+    def __init__(self, staging_root: Optional[Union[str, Path]] = None) -> None:
+        self.staging_root: Optional[Path] = Path(staging_root) if staging_root is not None else None
+
+    def load_staged_manifest(
         self,
-        ticker_or_cik: str,
-        year: Optional[int] = None,
-        limit: int = 4,
+        manifest_path: Union[str, Path],
         *,
-        form_type: str = SECFormType.FORM_10Q.value,
-        max_fallback_chars: int = DEFAULT_MAX_FILING_CHARS,
-    ) -> List[Dict[str, Any]]:
-        """Fetch Form 10-Q or 10-Q/A quarterly reports with part-qualified narrative section extraction."""
-        company = self.get_company(ticker_or_cik)
-        if not company:
-            return []
-
-        canonical_form = normalize_form_type(form_type, default=SECFormType.FORM_10Q.value)
-        results: List[Dict[str, Any]] = []
-        try:
-            filings = company.get_filings(form=canonical_form)
-            if not filings:
-                return []
-            count = 0
-            for filing in filings:
-                filing_date_str = str(getattr(filing, "filing_date", ""))
-                if year and str(year) not in filing_date_str:
-                    continue
-                extracted = self.extract_10q_sections(filing, max_fallback_chars=max_fallback_chars)
-                if not extracted.get("form"):
-                    extracted["form"] = canonical_form
-                elif extracted["form"] == SECFormType.FORM_10Q.value and canonical_form == SECFormType.FORM_10QA.value:
-                    extracted["form"] = canonical_form
-                results.append(extracted)
-                count += 1
-                if count >= limit:
-                    break
-        except Exception as e:
-            logger.error(f"Error fetching {canonical_form} for '{ticker_or_cik}': {e}")
-        return results
-
-    def fetch_form4_transactions(self, ticker_or_cik: str, limit: int = 20, year: Optional[int] = None) -> List[Dict[str, Any]]:
-        """Fetch Form 4 insider transactions."""
-        company = self.get_company(ticker_or_cik)
-        if not company:
-            return []
-
-        results = []
-        try:
-            filings = company.get_filings(form=SECFormType.FORM_4.value)
-            if not filings:
-                return []
-            count = 0
-            for filing in filings:
-                filing_date_str = str(getattr(filing, "filing_date", ""))
-                if year and str(year) not in filing_date_str:
-                    continue
-                results.append({
-                    "accession_number": getattr(filing, "accession_number", getattr(filing, "accession_no", "UNKNOWN")),
-                    "filing_date": filing_date_str,
-                    "form": SECFormType.FORM_4.value,
-                })
-                count += 1
-                if count >= limit:
-                    break
-        except Exception as e:
-            logger.error(f"Error fetching Form 4 for '{ticker_or_cik}': {e}")
-        return results
-
-
-def download_filings_for_ticker(
-    client: EdgarClient,
-    ticker: str,
-    output_base_dir: Path,
-    year: Optional[int] = None,
-    include_8k: bool = False,
-    include_form4: bool = False,
-) -> dict:
-    """Download and stage 10-K, 8-K, and Form 4 filings for a single ticker."""
-    clean_ticker = ticker.strip().upper()
-    logger.info(f"Downloading filings for {clean_ticker}...")
-
-    stats = {
-        "ticker": clean_ticker,
-        "10k_downloaded": False,
-        "8k_count": 0,
-        "form4_count": 0,
-        "accession_number": None,
-        "subsidiaries_count": 0,
-    }
-
-    ticker_dir = output_base_dir / clean_ticker
-    ticker_dir.mkdir(parents=True, exist_ok=True)
-
-    # 1. Fetch 10-K
-    tenk_filing = client.fetch_latest_10k(clean_ticker, year=year)
-    if tenk_filing:
-        sections = client.extract_10k_sections(tenk_filing)
-        accession = sections.get("accession_number", "UNKNOWN").replace("-", "")
-        stats["accession_number"] = accession
-        stats["10k_downloaded"] = True
-        stats["subsidiaries_count"] = len(sections.get("subsidiaries", []))
-
-        filing_dir = ticker_dir / accession
-        filing_dir.mkdir(parents=True, exist_ok=True)
-
-        meta_path = filing_dir / "metadata.json"
-        with open(meta_path, "w", encoding="utf-8") as f:
-            json.dump({
-                "ticker": clean_ticker,
-                "accession_number": sections.get("accession_number"),
-                "filing_date": sections.get("filing_date"),
-                "acceptance_datetime": sections.get("acceptance_datetime"),
-                "report_date": sections.get("report_date"),
-                "form": sections.get("form") or SECFormType.FORM_10K.value,
-                "subsidiaries_count": stats["subsidiaries_count"],
-            }, f, indent=2)
-
-        for section_key, filename in (
-            ("item_1_business", "item_1_business.txt"),
-            ("item_1a_risk_factors", "item_1a_risk_factors.txt"),
-            ("item_1c_cybersecurity", "item_1c_cybersecurity.txt"),
-            ("item_2_properties", "item_2_properties.txt"),
-            ("item_3_legal_proceedings", "item_3_legal_proceedings.txt"),
-            ("item_7_mda", "item_7_mda.txt"),
-        ):
-            if sections.get(section_key):
-                with open(filing_dir / filename, "w", encoding="utf-8") as f:
-                    f.write(sections[section_key])
-
-        if sections.get("subsidiaries"):
-            with open(filing_dir / "exhibit_21_subsidiaries.json", "w", encoding="utf-8") as f:
-                json.dump(sections["subsidiaries"], f, indent=2)
-
-        logger.info(f"[{clean_ticker}] 10-K saved to {filing_dir} ({stats['subsidiaries_count']} subsidiaries)")
-    else:
-        logger.warning(f"[{clean_ticker}] No 10-K filing found for year={year}")
-
-    # 2. Optionally fetch Form 8-K
-    if include_8k:
-        eight_ks = client.fetch_recent_8k(clean_ticker, limit=5, year=year)
-        stats["8k_count"] = len(eight_ks)
-        if eight_ks:
-            eightk_dir = ticker_dir / "8K"
-            eightk_dir.mkdir(parents=True, exist_ok=True)
-            for e in eight_ks:
-                acc = e.get("accession_number", "unknown").replace("-", "")
-                with open(eightk_dir / f"{acc}.json", "w", encoding="utf-8") as f:
-                    json.dump(e, f, indent=2)
-
-    # 3. Optionally fetch Form 4
-    if include_form4:
-        form4s = client.fetch_form4_transactions(clean_ticker, limit=10, year=year)
-        stats["form4_count"] = len(form4s)
-        if form4s:
-            form4_dir = ticker_dir / "FORM4"
-            form4_dir.mkdir(parents=True, exist_ok=True)
-            with open(form4_dir / "transactions.json", "w", encoding="utf-8") as f:
-                json.dump(form4s, f, indent=2)
-
-    return stats
-
-
-def main():
-    parser = argparse.ArgumentParser(description="SEC EDGAR Filings Downloader and Staging CLI.")
-    parser.add_argument(
-        "--tickers",
-        type=str,
-        default="AAPL,MSFT,NVDA",
-        help="Comma-separated list of stock tickers or 'SP500' for benchmark seed",
-    )
-    parser.add_argument(
-        "--year",
-        type=int,
-        default=None,
-        help="Fiscal year to download (default: latest)",
-    )
-    parser.add_argument(
-        "--output-dir",
-        type=str,
-        default="data/sec_filings",
-        help="Local staging directory for downloaded filings",
-    )
-    parser.add_argument(
-        "--include-8k",
-        action="store_true",
-        help="Include Form 8-K material event filings",
-    )
-    parser.add_argument(
-        "--include-form4",
-        action="store_true",
-        help="Include Form 4 insider transaction filings",
-    )
-
-    args = parser.parse_args()
-    output_dir = Path(args.output_dir).resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    if args.tickers.upper() == "SP500":
-        tickers = DEFAULT_SP500_BENCHMARK
-    else:
-        tickers = [t.strip().upper() for t in args.tickers.split(",") if t.strip()]
-
-    client = EdgarClient()
-    for t in tickers:
-        download_filings_for_ticker(
-            client=client,
-            ticker=t,
-            output_base_dir=output_dir,
-            year=args.year,
-            include_8k=args.include_8k,
-            include_form4=args.include_form4,
+        max_chars: int = DEFAULT_MAX_FILING_CHARS,
+    ) -> Tuple[ZoneBSecFiling, ...]:
+        """Load, SHA-256-verify, and 50k-window a staged `collectors.sec` manifest drop."""
+        return load_staged_sec_filings(
+            manifest_path,
+            staging_root=self.staging_root,
+            max_chars=max_chars,
         )
 
+    def _forbid_outbound(self, method_name: str) -> NoReturn:
+        raise RuntimeError(f"{method_name}: {_OUTBOUND_PROHIBITED_MSG}")
 
-if __name__ == "__main__":
-    main()
+    def get_company(self, ticker_or_cik: str) -> Optional[Any]:
+        return self._forbid_outbound("get_company")
+
+    def fetch_10k_filings(self, *args: Any, **kwargs: Any) -> List[Any]:
+        return self._forbid_outbound("fetch_10k_filings")
+
+    def fetch_latest_10k(self, *args: Any, **kwargs: Any) -> Optional[Any]:
+        return self._forbid_outbound("fetch_latest_10k")
+
+    def fetch_10q_filings(self, *args: Any, **kwargs: Any) -> List[Any]:
+        return self._forbid_outbound("fetch_10q_filings")
+
+    def fetch_recent_8k(self, *args: Any, **kwargs: Any) -> List[Dict[str, Any]]:
+        return self._forbid_outbound("fetch_recent_8k")
+
+    def fetch_20f_filings(self, *args: Any, **kwargs: Any) -> List[Any]:
+        return self._forbid_outbound("fetch_20f_filings")
+
+    def fetch_40f_filings(self, *args: Any, **kwargs: Any) -> List[Any]:
+        return self._forbid_outbound("fetch_40f_filings")
+
+    def fetch_recent_6k(self, *args: Any, **kwargs: Any) -> List[Dict[str, Any]]:
+        return self._forbid_outbound("fetch_recent_6k")
+
+    def fetch_corporate_action_filings(self, *args: Any, **kwargs: Any) -> List[Any]:
+        return self._forbid_outbound("fetch_corporate_action_filings")
+
+    def fetch_governance_distress_filings(self, *args: Any, **kwargs: Any) -> List[Any]:
+        return self._forbid_outbound("fetch_governance_distress_filings")
+
+    def fetch_form4_transactions(self, *args: Any, **kwargs: Any) -> List[Dict[str, Any]]:
+        return self._forbid_outbound("fetch_form4_transactions")
+
+
+__all__ = [
+    "DEFAULT_SP500_BENCHMARK",
+    "StagedSecDiodeClient",
+    "ZoneBSecFilingExtractor",
+    "classify_exhibit_10_attachment",
+    "extract_operational_contract_clauses",
+]

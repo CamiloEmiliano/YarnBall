@@ -24,10 +24,11 @@ def ingest_task(name: str):
 
 from .sec import (
     DEFAULT_SP500_BENCHMARK,
-    EdgarClient,
     EdgarEntityLinker,
     EdgarWorker,
     HistoricalSECHarvester,
+    StagedSecDiodeClient,
+    ZoneBSecFilingExtractor,
     normalize_company_name,
 )
 from .news import (
@@ -52,11 +53,12 @@ __all__ = [
     "registry",
     "ingest_task",
     # SEC
-    "EdgarClient",
     "DEFAULT_SP500_BENCHMARK",
     "EdgarEntityLinker",
     "EdgarWorker",
     "HistoricalSECHarvester",
+    "StagedSecDiodeClient",
+    "ZoneBSecFilingExtractor",
     "normalize_company_name",
     # News
     "TokenBucket",

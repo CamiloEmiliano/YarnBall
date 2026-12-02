@@ -19,7 +19,7 @@ from ingestion.sec.canon import (
     is_termination_eligible_form,
     normalize_form_type,
 )
-from ingestion.sec.client import EdgarClient
+from ingestion.sec.exhibit_filters import ZoneBSecFilingExtractor
 from ingestion.sec.governance_distress import (
     LateFilingDistressCategory,
     classify_exhibit_95_attachment,
@@ -125,7 +125,7 @@ def test_def14a_slicer_and_governance_interlock_layer_firewall() -> None:
     def14a_filing.acceptance_datetime = "2025-04-01T10:00:00-04:00"
     def14a_filing.text.return_value = proxy_text
 
-    real_client = EdgarClient()
+    real_client = ZoneBSecFilingExtractor()
     mock_client.fetch_governance_distress_filings.return_value = [def14a_filing]
     mock_client.extract_governance_distress_bundle.side_effect = real_client.extract_governance_distress_bundle
 
@@ -265,7 +265,7 @@ def test_raw_materials_form_sd_exhibit_95_and_exhibit_96() -> None:
     assert "Hole DH-001" not in windowed_ex96
 
     # Client opt-in hooks on 10-K
-    client = EdgarClient()
+    client = ZoneBSecFilingExtractor()
     f10k = MagicMock()
     f10k.form = "10-K"
     f10k.accession_number = "0000555666-25-000010"
@@ -352,7 +352,7 @@ def test_nt_late_filings_form_25_and_opt_in_harvester(tmp_path: Path) -> None:
     f25_filing.report_date = "2025-07-24"
     f25_filing.text.return_value = form25_xml
 
-    real_client = EdgarClient()
+    real_client = ZoneBSecFilingExtractor()
     mock_client.fetch_governance_distress_filings.return_value = [f25_filing]
     mock_client.extract_governance_distress_bundle.side_effect = real_client.extract_governance_distress_bundle
     mock_client.fetch_latest_10k.return_value = None

@@ -14,7 +14,9 @@ Static AST API reference for `universe/`, `ingestion/`, and `streaming/` (paired
 
 ::: ingestion.sec.canon
 
-::: ingestion.sec.client
+::: ingestion.sec.diode_reader
+
+::: ingestion.sec.exhibit_filters
 
 ::: ingestion.sec.foreign
 
