@@ -191,7 +191,7 @@ $$z_i = \frac{\text{CAR}_i}{\hat{\sigma}_i \sqrt{\Delta t}}, \qquad \text{Polari
 #### Strict Historical-vs-Live Source Partitioning & Rate-Limited Streaming
 YarnBall enforces an explicit architectural wall between multi-year historical archives (`2018–2025+`) and live forward streaming:
 - **Historical & Dry-Run Grounding**: SEC EDGAR filings ingested offline from Zone A staged diode manifests ([`diode_reader.py`](../../ingestion/sec/diode_reader.py), [`StagedSecDiodeClient`](../../ingestion/sec/exhibit_filters.py)), daily OHLCV via `yfinance` ([`YahooFinanceClient`](../../ingestion/market/client.py)), local FNSPID Parquet news archives ([`HistoricalNewsIngestor`](../../ingestion/news/harvester.py)), and cached quarterly earnings call transcripts ([`EarningsTranscriptIngestor`](../../ingestion/transcripts/harvester.py)).
-- **Live Forward Streaming Only**: [`fetch_finnhub`](../../ingestion/news/client.py) is strictly reserved for real-time forward ingestion (Finnhub's free tier lacks multi-year depth), throttled by a thread-safe continuous-refill [`TokenBucket`](../../ingestion/news/client.py) with capacity $B = 60$ (`capacity = 60`, `refill_seconds = 60`) and refill rate $r = 1.0\text{ token/s}$:
+- **Live Forward Streaming Only**: Zone A `collectors.news.finnhub` (`FinnhubNewsClient`) is strictly reserved for real-time forward ingestion (Finnhub's free tier lacks multi-year depth), throttled by a thread-safe continuous-refill `FinnhubTokenBucket` with capacity $B = 60$ (`capacity = 60`, `refill_seconds = 60`) and refill rate $r = 1.0\text{ token/s}$:
 
   $$b(t) = \min\!\big(B,\; b(t_0) + r\,(t - t_0)\big) \tag{1.7}$$
 
@@ -225,7 +225,7 @@ Every `<package>.<module>:<symbol>` anchor below is AST-verified by [`tests/docs
 | Targeted 1-pass gleaning gate (`0.85 * max_new_tokens`) | `ingestion.sec.parser:should_glean_chunk` | [ADR-00035](../decisions/ADR-00035-text-unit-chunk-layer-and-evidence-links.md) | [`test_adr00035_chunk_evidence.py`](../../tests/ingestion/test_adr00035_chunk_evidence.py) |
 | End-to-end 10-K / Exhibit 21 worker | `ingestion.sec.harvester:EdgarWorker.process_company_10k` | Pre-ADR + [ADR-00035](../decisions/ADR-00035-text-unit-chunk-layer-and-evidence-links.md) | [`test_edgar_worker.py`](../../tests/ingestion/sec/test_edgar_worker.py) |
 | Event-window CAR & $\sqrt{\Delta t}$ volatility $z$-score | `ingestion.market.parser:MarketMetricsCalculator.compute_event_window_metrics` | Pre-ADR Foundation | [`test_market_context.py`](../../tests/ingestion/market/test_market_context.py) |
-| `60 req/60s` live Finnhub token-bucket limiter | `ingestion.news.client:TokenBucket` | Pre-ADR Foundation | [`test_finnhub_client.py`](../../tests/ingestion/news/test_finnhub_client.py) |
+| Zone B `NewsEnvelope` (`news.v1`) diode verifier | `ingestion.news.diode_reader:parse_kafka_news_envelope` | [ADR-00053](../decisions/ADR-00053-airgapped-two-zone-collectors-diode-arch.md) | [`test_news_diode_reader.py`](../../tests/ingestion/news/test_news_diode_reader.py) |
 | Publisher paywall/boilerplate filter & circuit breaker | `ingestion.news.parser:is_domain_blacklisted` | Pre-ADR Foundation | [`test_scraping_worker.py`](../../tests/ingestion/news/test_scraping_worker.py) |
 | Kafka manual-commit event consumer & DLT router | `streaming.consumer:process_streaming_event` | Pre-ADR + [ADR-00003](../decisions/ADR-00003-sit-flow-4-streaming-event-graph-update-.md) | [`test_streaming_event_loop_flow.py`](../../tests/integration/pipelines/test_streaming_event_loop_flow.py) |
 
@@ -257,7 +257,7 @@ Every `<package>.<module>:<symbol>` anchor below is AST-verified by [`tests/docs
 | [`ingestion/market/client.py`](../../ingestion/market/client.py) | `YahooFinanceClient` | Historical daily OHLCV transport for equities and `SPY` benchmark via `yfinance`. |
 | [`ingestion/market/parser.py`](../../ingestion/market/parser.py) | `MarketMetricsCalculator` | Computes event-window returns, market-adjusted CAR, $\sqrt{\Delta t}$ volatility $z$-score & polarity. |
 | [`ingestion/market/harvester.py`](../../ingestion/market/harvester.py) | `MarketContextIntegrator` | Coordinates OHLCV pulls, metric computation, and Snappy Parquet staging (`sp500_market_context.parquet`). |
-| [`ingestion/news/client.py`](../../ingestion/news/client.py) | `TokenBucket`, `fetch_finnhub`, `check_api` | Rate-limited (`60/60s`) live Finnhub news fetcher publishing normalized records to Kafka. |
+| [`ingestion/news/diode_reader.py`](../../ingestion/news/diode_reader.py) | `load_verified_news_manifest`, `iter_staged_news_envelopes`, `parse_kafka_news_envelope`, `materialize_zone_b_news` | Offline Zone B news diode reader verifying SHA-256 `staging_drop/news/` NDJSON manifests & Kafka `NewsEnvelope` (`news.v1`) payloads with YarnBall editorial & PiT filters ([ADR-00053](../decisions/ADR-00053-airgapped-two-zone-collectors-diode-arch.md)). |
 | [`ingestion/news/parser.py`](../../ingestion/news/parser.py) | `compute_source_hash`, `is_paywall_or_stub`, `strip_publisher_boilerplates`, `is_domain_blacklisted` | SHA-256 deduplication, HTML/paywall cleaning, and PostgreSQL `domain_status` circuit-breaker logic. |
 | [`ingestion/news/harvester.py`](../../ingestion/news/harvester.py) | `MultiSourceNewsHarvester`, `HistoricalNewsIngestor` | Offline FNSPID / Form 8-K historical news loader and multi-source queue ingestor. |
 | [`ingestion/transcripts/client.py`](../../ingestion/transcripts/client.py), [`parser.py`](../../ingestion/transcripts/parser.py), [`harvester.py`](../../ingestion/transcripts/harvester.py) | `TranscriptSourceClient`, `EarningsTranscriptParser`, `EarningsTranscriptIngestor` | Local cached quarterly earnings transcript reader, speaker/Q&A turn splitter & Parquet stager. |
@@ -313,18 +313,17 @@ flowchart TD
 ```mermaid
 %%{init: {"flowchart": {"htmlLabels": false, "wrappingWidth": 420, "padding": 20}}}%%
 flowchart TD
-    A["scheduler: schedule_jobs (APScheduler)"] --> B["task_runner: run_all"]
-    B --> C["news.client: fetch_finnhub"]
-    C --> D["TokenBucket.wait (60 calls / 60s)"]
-    C --> E["driver: send_record to Kafka topic"]
-    E --> F["consumer: run_consumer (auto_commit=False)"]
-    F --> G["consumer: process_streaming_event"]
-    G --> H{"Valid payload?"}
-    H -->|"No"| I["producer: send_to_dlt (topic.dlt)"]
-    H -->|"Yes"| J["store_raw to financial_news_queue"]
-    J --> K["embed_texts + validate_embedding_vectors"]
-    K --> L["graph_store: store_graph_entities"]
-    L -->|"Runtime failure"| I
+    A["Zone A: collectors.news.runner poll-finnhub"] --> B["FinnhubNewsClient: fetch_company_news"]
+    B --> C["FinnhubTokenBucket (60 calls / 60s)"]
+    C --> D["publish_news_to_kafka (financial_news_raw)"]
+    D --> E["Zone B consumer: run_consumer (manual commit)"]
+    E --> F["consumer: process_streaming_event"]
+    F --> G{"Valid NewsEnvelope?"}
+    G -->|"No"| H["producer: send_to_dlt (topic.dlt)"]
+    G -->|"Yes"| I["store_raw to financial_news_queue"]
+    I --> J["embed_texts + validate_embedding_vectors"]
+    J --> K["graph_store: store_graph_entities"]
+    K -->|"Runtime failure"| H
 ```
 
 **Figure 1.4:** *Execution call graph for scheduled live Finnhub polling, token-bucket throttling, and manual-commit Kafka DLT streaming.*
@@ -357,7 +356,7 @@ flowchart TD
 | Variable / Artifact | Default / Location | Contract Summary |
 | :--- | :--- | :--- |
 | `ENABLE_TARGETED_GLEANING` | `"1"` (`ingestion/sec/parser.py`) | Enables conditional Pass-2 gleaning on high-signal SEC sections when Pass-1 edges $\ge 1$ or generated tokens $\ge 435$ (`0.85 * 512`). |
-| `FINNHUB_API_KEY` / `FINNHUB_TICKERS` | Env (`ingestion/news/client.py`) | Credentials and symbol allowlist for live streaming only (never historical backtests). |
+| `FINNHUB_API_KEY` / `FINNHUB_TICKERS` | Zone A Env (`collectors.news.finnhub`) | Credentials and symbol allowlist for Zone A live streaming only (never historical backtests or Zone B). |
 | `KAFKA_TOPIC` / `KAFKA_DLT_TOPIC` | `<topic>` / `<topic>.dlt` | Primary live ingestion topic and dead-letter quarantine topic (`streaming/consumer.py`). |
 | `data/sp500_constituents_historical.json` | JSON array of `SP500Constituent` | Offline cache backing `SP500UniverseManager` (`ticker`, `cik`, `gics_sector`, `date_added`, `date_removed`, `listing_exchange`). |
 | `data/market_context/sp500_market_context.parquet` | Snappy Parquet (`MarketContextIntegrator`) | Columns: `ticker`, `event_date`, `window_days`, `window_truncated`, `event_return_pct`, `car_abnormal_return_pct`, `volatility_zscore`, `polarity_sentiment`. |

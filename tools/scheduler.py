@@ -1,3 +1,10 @@
+"""Zone B scheduled task runner for registered offline ingestion jobs (ADR-00053 Stage 5a-news-3).
+
+Live public-ingress polling (e.g., Finnhub news streaming into Kafka `financial_news_raw`)
+is executed strictly in Zone A via standalone `collectors.news.runner`, decoupled from
+Zone B databases and this scheduler.
+"""
+
 import logging
 import time
 import asyncio

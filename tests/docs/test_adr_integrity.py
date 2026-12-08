@@ -43,6 +43,9 @@ DECOMMISSIONED_ADR_LINKS: Dict[str, Tuple[str, ...]] = {
     "ADR-00034-single-bi-read-facade-and-pipeline-merge.md": (
         "retrieval/shock_propagation.py",
     ),
+    "ADR-00041-ch1-pit-universe-and-statutory-ingestion.md": (
+        "ingestion/news/client.py",
+    ),
     "ADR-00045-canonical-sec-edgar-filing-registry-----.md": (
         "ingestion/sec/client.py",
     ),
@@ -63,6 +66,7 @@ DECOMMISSIONED_ADR_LINKS: Dict[str, Tuple[str, ...]] = {
     ),
     "ADR-00053-airgapped-two-zone-collectors-diode-arch.md": (
         "ingestion/sec/client.py",
+        "ingestion/news/client.py",
     ),
 }
 

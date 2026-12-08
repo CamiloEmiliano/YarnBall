@@ -34,8 +34,9 @@ from .sec import (
 from .news import (
     HistoricalNewsIngestor,
     MultiSourceNewsHarvester,
-    TokenBucket,
     compute_source_hash,
+    load_staged_news_envelopes,
+    parse_kafka_news_envelope,
     strip_publisher_boilerplates,
 )
 from .transcripts import (
@@ -61,9 +62,10 @@ __all__ = [
     "ZoneBSecFilingExtractor",
     "normalize_company_name",
     # News
-    "TokenBucket",
     "MultiSourceNewsHarvester",
     "HistoricalNewsIngestor",
+    "load_staged_news_envelopes",
+    "parse_kafka_news_envelope",
     "strip_publisher_boilerplates",
     "compute_source_hash",
     # Transcripts

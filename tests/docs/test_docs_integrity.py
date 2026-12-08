@@ -505,8 +505,8 @@ def test_tables_and_figures_sequentially_numbered() -> None:
 def test_chapter1_live_constants_parity() -> None:
     from datetime import time
 
+    from collectors.news.finnhub import FinnhubTokenBucket
     from ingestion.market.parser import MarketMetricsCalculator
-    from ingestion.news.client import TokenBucket
     from ingestion.sec.disruption_gating import DEFAULT_MAX_FILING_CHARS
     from ingestion.sec.parser import should_glean_chunk
     from ingestion.segmentation.chunker import FinancialSectionSegmenter
@@ -529,7 +529,7 @@ def test_chapter1_live_constants_parity() -> None:
     assert should_glean_chunk("Item 1 - Business", 0, 434, False, max_new_tokens=512, enabled=True) is False
     assert should_glean_chunk("Item 1 - Business", 0, 435, False, max_new_tokens=512, enabled=True) is True
 
-    bucket = TokenBucket()
+    bucket = FinnhubTokenBucket()
     assert bucket.capacity == pytest.approx(60.0)
     assert bucket.refill_rate == pytest.approx(1.0)
 

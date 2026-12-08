@@ -1,91 +1,72 @@
+"""Cross-repo contract tests: Zone A `collectors.news.FinnhubNewsClient` -> Zone B diode (ADR-00053 Stage 5a-news-3)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
 import json
-import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from ingestion.news import client as finnhub_client
+from collectors.contracts.kafka import InMemoryPublisher
+from collectors.news import (
+    FinnhubNewsClient,
+    FinnhubTokenBucket,
+    publish_news_to_kafka,
+)
+from ingestion.news.diode_reader import parse_kafka_news_envelope
+from streaming.consumer import process_streaming_event
 
 
-class FinnhubClientContractTests(unittest.TestCase):
+class FinnhubDiodeContractTests(unittest.TestCase):
     def setUp(self) -> None:
         self.maxDiff = None
 
-    def test_finnhub_processes_top_level_list_payload(self) -> None:
-        payload = [
+    def test_finnhub_token_bucket_rate_ceiling(self) -> None:
+        bucket = FinnhubTokenBucket()
+        self.assertAlmostEqual(bucket.capacity, 60.0)
+        self.assertAlmostEqual(bucket.refill_rate, 1.0)
+
+    def test_zone_a_finnhub_client_to_zone_b_kafka_consumer_roundtrip(self) -> None:
+        mock_payload = [
             {
-                "headline": "AAPL launches new product",
+                "id": 4201,
+                "headline": "AAPL secures 2nm wafer capacity",
                 "url": "https://example.com/aapl",
-                "summary": "Great news",
-                "datetime": 1679920200,
+                "summary": "Multi-year packaging and wafer supply commitment signed.",
+                "datetime": 1773151200,
+                "related": "AAPL,TSM",
             },
             "not-a-dict",
         ]
+        client = FinnhubNewsClient(
+            api_key="test_key",
+            http_get=lambda _u, _p, _t: mock_payload,
+        )
+        as_of = datetime(2026, 3, 10, 15, 0, 0, tzinfo=timezone.utc)
+        envelopes = client.fetch_company_news("AAPL", lookback_days=7, as_of_utc=as_of)
+        self.assertEqual(len(envelopes), 1)
 
-        with patch.dict(
-            os.environ,
-            {
-                "HIST_START": "2023-03-27 00:00:00",
-                "HIST_END": "2023-03-28 00:00:00",
-            },
-            clear=False,
+        publisher = InMemoryPublisher()
+        messages = publish_news_to_kafka(envelopes, publisher)
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0].topic, "financial_news_raw")
+
+        # Zone B verifies and ingests the framed Kafka NewsEnvelope offline
+        parsed_env = parse_kafka_news_envelope(messages[0].value)
+        self.assertEqual(parsed_env.source_hash, envelopes[0].source_hash)
+        self.assertEqual(parsed_env.tickers, ("AAPL", "TSM"))
+
+        payload_dict = json.loads(messages[0].value.decode("utf-8"))
+        with (
+            patch("streaming.consumer.store_raw") as mock_store_raw,
+            patch("streaming.consumer.store_graph_entities") as mock_store_graph,
         ):
-            result = finnhub_client._process_finnhub(payload, "AAPL")
+            ok = process_streaming_event(payload_dict, dlt_producer=MagicMock(), skip_embedding=True)
 
-        self.assertEqual(len(result), 1)
-        parsed = json.loads(result[0]["payload"])
-        self.assertEqual(parsed["ticker"], "AAPL")
-        self.assertEqual(parsed["title"], "AAPL launches new product")
-        self.assertEqual(parsed["url"], "https://example.com/aapl")
-
-    def test_finnhub_params_contract(self) -> None:
-        with patch.dict(
-            os.environ,
-            {
-                "HIST_START": "2026-01-01 00:00:00",
-                "HIST_END": "2026-01-01 01:00:00",
-                "FINNHUB_API_KEY": "test_key",
-            },
-            clear=False,
-        ), patch.object(
-            finnhub_client, "HIST_DATETIME_FORMAT", "%Y-%m-%d %H:%M:%S"
-        ):
-            params = finnhub_client._finnhub_params("AAPL")
-
-        self.assertEqual(params["symbol"], "AAPL")
-        self.assertEqual(params["from"], "2026-01-01")
-        self.assertEqual(params["to"], "2026-01-01")
-        self.assertEqual(params["token"], "test_key")
-
-    def test_fetch_finnhub_sends_records(self) -> None:
-        mock_data = [
-            {
-                "headline": "AAPL Report",
-                "url": "https://example.com/report",
-                "summary": "Financial report summary",
-                "datetime": 1679920200,
-            }
-        ]
-        with patch.dict(
-            os.environ,
-            {
-                "FINNHUB_API_KEY": "test_key",
-                "FINNHUB_TICKERS": "AAPL",
-                "HIST_START": "2023-03-27 00:00:00",
-                "HIST_END": "2023-03-28 00:00:00",
-            },
-            clear=False,
-        ), patch.object(
-            finnhub_client, "_fetch_json_if_available", return_value=mock_data
-        ), patch.object(
-            finnhub_client, "send_record"
-        ) as send_record_mock:
-            finnhub_client.fetch_finnhub()
-
-        self.assertEqual(send_record_mock.call_count, 1)
-        args = send_record_mock.call_args[0]
-        self.assertEqual(args[0], "Finnhub")
-        payload = json.loads(args[1])
-        self.assertEqual(payload["ticker"], "AAPL")
+        self.assertTrue(ok)
+        mock_store_raw.assert_called_once()
+        mock_store_graph.assert_called_once()
+        self.assertEqual(mock_store_raw.call_args.kwargs["payload_hash"], parsed_env.source_hash)
 
 
 if __name__ == "__main__":

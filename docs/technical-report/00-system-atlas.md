@@ -249,7 +249,7 @@ Every `<package>.<module>:<symbol>` identifier in the table below is AST-verifie
 
 At the domain-capability level, YarnBall is partitioned into **13 functionally orthogonal runtime and pipeline packages** (plus `tests/`). Each package owns a single conceptual responsibility without duplicating another package's algorithms.
 
-At the physical Python import level, however, the repository is **not** a strict directed acyclic graph (DAG). Inspecting all module AST imports reveals **52 directed cross-package import edges** categorized into:
+At the physical Python import level, however, the repository is **not** a strict directed acyclic graph (DAG). Inspecting all module AST imports reveals **51 directed cross-package import edges** categorized into:
 - **2 Zero-Dependency Algorithmic Leaves (`0` internal outbound imports)**: [`contagion/`](../../contagion/__init__.py) and [`curation/`](../../curation/__init__.py) depend solely on the Python standard library, `numpy`, and `pydantic`.
 - **2 Pure Consumer Shells (`0` internal inbound imports)**: [`explorer/`](../../explorer/__init__.py) and [`synthesis/`](../../synthesis/__init__.py) sit cleanly at the top of the call hierarchy; no internal package imports them.
 - **12 Bidirectional Package Couplings among the middle 9 packages**: almost entirely induced by **four shared-kernel modules** housed inside pipeline packages rather than a standalone `core/` package:
@@ -266,12 +266,12 @@ At the physical Python import level, however, the repository is **not** a strict
 | `curation` | 10 | MinHash LSH, SemDeDup, Facility Location coresets & Dataset Cartography | *(none: pure leaf)* | `sft_pipeline` | Ch. 4 |
 | `embedding` | 2 | Asymmetric `qwen3-embedding` (`1024`-d + MRL projection), norm guards, Ollama CPU/GPU control & pluggable `RerankerPort` | `sft_pipeline` | `explorer`, `ingestion`, `knowledge_graph`, `retrieval`, `sft_pipeline`, `streaming`, `tools` | Ch. 2 |
 | `explorer` | 2 | Read-only FastAPI Workbench backend & static SPA (`index.html`, `app.js`, `styles.css`) | `embedding`, `ingestion`, `retrieval`, `sft_pipeline`, `tools` | *(none: pure shell)* | Ch. 3 |
-| `ingestion` | 28 | SEC EDGAR (`10-K`/`10-Q`/`8-K`/`20-F`/`40-F`/`6-K`/`10`/`S-1`/`F-1`/`S-4`/`F-4`/`DEFM14A`/`SC TO-T`/`SC 14D-9`/`DEF 14A`/`SD`/`NT`/`25`/`Ex.2`/`Ex.8`/`Ex.10`/`Ex.21`/`Ex.95`/`Ex.96`/`XBRL` + `canon.py` + `diode_reader.py` + `exhibit_filters.py`), `800`-tok chunker, 8-K/6-K gates, market CAR, news (`diode_reader.py`) & transcripts | `contagion`, `embedding`, `knowledge_graph`, `ontology`, `retrieval`, `sft_pipeline`, `streaming`, `tools`, `universe` | `explorer`, `knowledge_graph`, `retrieval`, `sft_pipeline`, `tools` | Ch. 1 |
+| `ingestion` | 27 | SEC EDGAR (`10-K`/`10-Q`/`8-K`/`20-F`/`40-F`/`6-K`/`10`/`S-1`/`F-1`/`S-4`/`F-4`/`DEFM14A`/`SC TO-T`/`SC 14D-9`/`DEF 14A`/`SD`/`NT`/`25`/`Ex.2`/`Ex.8`/`Ex.10`/`Ex.21`/`Ex.95`/`Ex.96`/`XBRL` + `canon.py` + `diode_reader.py` + `exhibit_filters.py`), `800`-tok chunker, 8-K/6-K gates, market CAR, news (`diode_reader.py`) & transcripts | `contagion`, `embedding`, `knowledge_graph`, `ontology`, `retrieval`, `sft_pipeline`, `tools`, `universe` | `explorer`, `knowledge_graph`, `retrieval`, `sft_pipeline`, `tools` | Ch. 1 |
 | `knowledge_graph` | 14 | Durable Postgres ledger, RAM Memgraph driver/hydrator, Union-Find resolver, chunks, SCD2 vectors, Leiden communities & form-ablation scorecard | `contagion`, `embedding`, `ingestion`, `ontology`, `retrieval`, `sft_pipeline`, `streaming`, `tools`, `universe` | `ingestion`, `ontology`, `retrieval`, `sft_pipeline`, `streaming`, `synthesis`, `tools` | Ch. 2 |
 | `ontology` | 8 | 20-class / 26-predicate TBox, 5-axis reification, clause hedge/negation compiler, `Tier4OntologyGate` & convergence | `knowledge_graph`, `sft_pipeline` | `ingestion`, `knowledge_graph`, `retrieval`, `sft_pipeline` | Ch. 2 |
 | `retrieval` | 13 | Single `query_bi` facade, `PiTContext`, `SubgraphStorePort`, `HybridSeeder`, RRF, Cypher AST guardrails & reporting | `contagion`, `embedding`, `ingestion`, `knowledge_graph`, `ontology`, `sft_pipeline` | `explorer`, `ingestion`, `knowledge_graph`, `synthesis`, `tools` | Ch. 3 |
 | `sft_pipeline` | 21 | Manifold sampler, SFT/DPO builders, LoRA-to-GGUF fusion, `YarnBallModelClient`, `RuntimeRejectionQueue` & `evaluation/` | `curation`, `embedding`, `ingestion`, `knowledge_graph`, `ontology`, `universe` | `embedding`, `explorer`, `ingestion`, `knowledge_graph`, `ontology`, `retrieval`, `synthesis`, `tools` | Ch. 4 |
-| `streaming` | 4 | Kafka producer, manual-commit consumer, raw/vector persistence & `<topic>.dlt` quarantine | `embedding`, `knowledge_graph`, `tools` | `ingestion`, `knowledge_graph` | Ch. 1 |
+| `streaming` | 4 | Kafka producer, manual-commit consumer, raw/vector persistence & `<topic>.dlt` quarantine | `embedding`, `knowledge_graph`, `tools` | `knowledge_graph` | Ch. 1 |
 | `synthesis` | 4 | Citation-grounded narrative synthesizer, `FinancialAnalysisEngine` & `EvaluationHarness` | `knowledge_graph`, `retrieval`, `sft_pipeline` | *(none: pure shell)* | Ch. 3 |
 | `tools` | 12 | Operational CLIs: `init_db`, `hydrate_memgraph`, `build_kg_snapshot`, `build_phase4_ablation_snapshot`, `reextract_sp500_chunks`, `eval_kg_form_ablation`, `scheduler`, dry runs & `serve_explorer` | `contagion`, `embedding`, `ingestion`, `knowledge_graph`, `retrieval`, `sft_pipeline`, `universe` | `explorer`, `ingestion`, `knowledge_graph`, `streaming`, `universe` | Ch. 0–4 |
 | `universe` | 3 | Point-in-time S&P 500 constituent manager (`2018–2025+`), turnover builder & `DICTIONARY_TICKERS` | `tools` | `ingestion`, `knowledge_graph`, `sft_pipeline`, `tools` | Ch. 1 |
@@ -316,7 +316,7 @@ flowchart TD
     ontology <--> sft_pipeline
     tools <--> universe
 
-    %% 28 One-Way Directed Imports (-->)
+    %% 27 One-Way Directed Imports (-->)
     explorer --> embedding
     explorer --> ingestion
     explorer --> retrieval
@@ -330,7 +330,6 @@ flowchart TD
     ingestion --> contagion
     ingestion --> embedding
     ingestion --> ontology
-    ingestion --> streaming
     ingestion --> universe
 
     knowledge_graph --> contagion

@@ -38,8 +38,6 @@ Static AST API reference for `universe/`, `ingestion/`, and `streaming/` (paired
 
 ::: ingestion.market.harvester
 
-::: ingestion.news.client
-
 ::: ingestion.news.diode_reader
 
 ::: ingestion.news.parser
