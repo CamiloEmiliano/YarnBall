@@ -3,6 +3,7 @@ Financial News & Material Disclosures Ingestion Subpackage.
 
 Modules:
 - `client`: `FinnhubClient`, `TokenBucket`, news endpoints
+- `diode_reader`: Offline Zone B `NewsEnvelope` (`news.v1`) diode reader & YarnBall policy adapter (ADR-00053)
 - `parser`: `strip_publisher_boilerplates`, `compute_source_hash`, domain blacklist
 - `harvester`: `MultiSourceNewsHarvester`, `HistoricalNewsIngestor`, `ScrapingWorker`
 """
@@ -12,6 +13,18 @@ from .client import (
     TokenBucket,
     check_api,
     fetch_finnhub,
+)
+from .diode_reader import (
+    DEFAULT_MIN_NEWS_WORD_COUNT,
+    ManifestIntegrityError,
+    ZoneBNewsRecord,
+    is_news_envelope_payload,
+    iter_staged_news_envelopes,
+    iter_zone_b_news_records,
+    load_staged_news_envelopes,
+    load_verified_news_manifest,
+    materialize_zone_b_news,
+    parse_kafka_news_envelope,
 )
 from .parser import (
     compute_source_hash,
@@ -38,6 +51,17 @@ __all__ = [
     "fetch_finnhub",
     "check_api",
     "FINNHUB_TICKERS",
+    # Zone B Diode Reader (ADR-00053 Stage 5a-news-1)
+    "DEFAULT_MIN_NEWS_WORD_COUNT",
+    "ManifestIntegrityError",
+    "ZoneBNewsRecord",
+    "is_news_envelope_payload",
+    "iter_staged_news_envelopes",
+    "iter_zone_b_news_records",
+    "load_staged_news_envelopes",
+    "load_verified_news_manifest",
+    "materialize_zone_b_news",
+    "parse_kafka_news_envelope",
     # Parser
     "strip_publisher_boilerplates",
     "compute_source_hash",
