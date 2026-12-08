@@ -230,3 +230,43 @@ def test_news_diode_reader_has_zero_outbound_http_or_zone_a_client_imports() -> 
         elif isinstance(node, ast.ImportFrom) and node.module:
             assert node.module.split(".", 1)[0] not in forbidden_roots
             assert not node.module.startswith("collectors.news")
+
+
+def test_streaming_consumer_processes_news_envelope_and_routes_tampered_to_dlt() -> None:
+    """Stage 5a-news-2: streaming.consumer.process_streaming_event handles valid & tampered news.v1."""
+    from unittest.mock import MagicMock, patch
+    from streaming.consumer import process_streaming_event
+
+    env = NewsEnvelope.build(
+        source_provider="finnhub",
+        published_at_utc=_utc(16, 0),
+        ingested_at_utc=_utc(16, 2),
+        headline="Packaging plant resumes 3nm shipments",
+        body="Capacity returned to full utilization following inspection.",
+        tickers=("TSM", "AAPL"),
+        source_url="https://example.com/tsm-3nm",
+    )
+    payload = env.model_dump(mode="json")
+    dlt_calls: list[dict[str, object]] = []
+
+    with (
+        patch("streaming.consumer.store_raw") as mock_store_raw,
+        patch("streaming.consumer.store_graph_entities") as mock_store_graph,
+        patch("streaming.consumer.send_to_dlt", side_effect=lambda *a, **kw: dlt_calls.append(kw)),
+    ):
+        ok = process_streaming_event(payload, dlt_producer=MagicMock(), skip_embedding=True)
+        assert ok is True
+        mock_store_raw.assert_called_once()
+        assert mock_store_raw.call_args.kwargs["payload_hash"] == env.source_hash
+        mock_store_graph.assert_called_once()
+        assert mock_store_graph.call_args.kwargs["source_hash"] == env.source_hash
+        assert mock_store_graph.call_args.kwargs["published_at"] == env.published_at_utc.isoformat()
+        assert dlt_calls == []
+
+        # Tampered NewsEnvelope routes to DLT and never touches store_raw
+        tampered = dict(payload)
+        tampered["headline"] = "Tampered headline"
+        ok_bad = process_streaming_event(tampered, dlt_producer=MagicMock(), skip_embedding=True)
+        assert ok_bad is False
+        assert len(dlt_calls) == 1
+        assert dlt_calls[0]["reason"] == "invalid_kafka_payload"

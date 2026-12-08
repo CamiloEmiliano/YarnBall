@@ -11,6 +11,10 @@ import sys
 from datetime import datetime, timezone
 from typing import Any, cast
 
+from pydantic import ValidationError
+
+from collectors.contracts.news import NEWS_SCHEMA_VERSION, NewsEnvelope
+
 # ----------------------------------------------------------------------
 # Kafka fallback classes
 # ----------------------------------------------------------------------
@@ -73,8 +77,44 @@ def _deserialize_message(value: bytes | None) -> dict[str, Any] | None:
 def _is_valid_payload(payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
+    if payload.get("schema_version") == NEWS_SCHEMA_VERSION:
+        try:
+            env = NewsEnvelope.model_validate(payload)
+            return env.verify_source_hash()
+        except (ValidationError, ValueError):
+            return False
     required_fields = ("raw_payload", "fetched_at", "source_hash")
     return all(isinstance(payload.get(field), str) and payload.get(field) for field in required_fields)
+
+
+def _normalize_event_payload(payload: Any) -> dict[str, Any]:
+    """Normalize either a canonical `NewsEnvelope` (`news.v1`) or legacy Kafka dict."""
+    if not isinstance(payload, dict):
+        raise ConsumerError("invalid_kafka_payload")
+
+    if payload.get("schema_version") == NEWS_SCHEMA_VERSION:
+        try:
+            envelope = NewsEnvelope.model_validate(payload)
+        except (ValidationError, ValueError) as exc:
+            raise ConsumerError(f"invalid_news_envelope: {exc}") from exc
+        if not envelope.verify_source_hash():
+            raise ConsumerError("invalid_news_envelope_source_hash")
+        free_text = (
+            f"{envelope.headline}\n\n{envelope.body}".strip()
+            if envelope.body.strip()
+            else envelope.headline
+        )
+        return {
+            "raw_payload": envelope.to_canonical_bytes().decode("utf-8"),
+            "fetched_at": envelope.ingested_at_utc.isoformat(),
+            "published_at": envelope.published_at_utc.isoformat(),
+            "source_hash": envelope.source_hash,
+            "free_text": free_text,
+        }
+
+    if not _is_valid_payload(payload):
+        raise ConsumerError("invalid_kafka_payload")
+    return cast(dict[str, Any], payload)
 
 # ----------------------------------------------------------------------
 # Dynamic call helper - routes to compatibility stub when patched in tests
@@ -108,9 +148,7 @@ def store_raw(
     )
 
 def process_message(payload: Any) -> dict[str, Any]:
-    if not _is_valid_payload(payload):
-        raise ConsumerError("invalid_kafka_payload")
-    return cast(dict[str, Any], payload)
+    return _normalize_event_payload(payload)
 
 def ingest_message(
     payload: Any, *, producer: Any | None = None
@@ -156,13 +194,16 @@ def process_streaming_event(
     skip_embedding: bool = False,
 ) -> bool:
     """Process a single event payload end-to-end: validation, raw storage, embedding, and graph MERGE."""
-    if not _is_valid_payload(payload):
+    try:
+        normalized = _normalize_event_payload(payload)
+    except ConsumerError as exc:
         _call(
             "send_to_dlt",
             dlt_producer,
             message=None,
             payload=payload,
             reason="invalid_kafka_payload",
+            error=str(exc),
         )
         return False
 
@@ -170,33 +211,40 @@ def process_streaming_event(
         # 1. Store raw payload
         _call(
             "store_raw",
-            raw_payload=payload["raw_payload"],
-            fetched_at=datetime.fromisoformat(payload["fetched_at"]),
-            payload_hash=payload["source_hash"],
+            raw_payload=normalized["raw_payload"],
+            fetched_at=datetime.fromisoformat(normalized["fetched_at"]),
+            payload_hash=normalized["source_hash"],
         )
 
         # 2. Extract free-text for embedding and graph extraction
-        published_at = payload.get("published_at") or payload.get("fetched_at")
-        try:
-            data = json.loads(payload["raw_payload"])
-            text_parts = []
-            if "title" in data and data["title"]:
-                text_parts.append(data["title"])
-            if "summary" in data and data["summary"]:
-                text_parts.append(data["summary"])
-            if "content" in data and data["content"]:
-                text_parts.append(data["content"])
-            if isinstance(data, dict) and data.get("published_at"):
-                published_at = data.get("published_at")
-            free_text = " ".join(text_parts) if text_parts else payload["raw_payload"]
-        except Exception:
-            free_text = payload["raw_payload"]
+        published_at = normalized.get("published_at") or normalized.get("fetched_at")
+        if isinstance(normalized.get("free_text"), str) and normalized["free_text"].strip():
+            free_text = normalized["free_text"]
+        else:
+            try:
+                data = json.loads(normalized["raw_payload"])
+                text_parts = []
+                if "title" in data and data["title"]:
+                    text_parts.append(data["title"])
+                if "headline" in data and data["headline"]:
+                    text_parts.append(data["headline"])
+                if "summary" in data and data["summary"]:
+                    text_parts.append(data["summary"])
+                if "body" in data and data["body"]:
+                    text_parts.append(data["body"])
+                if "content" in data and data["content"]:
+                    text_parts.append(data["content"])
+                if isinstance(data, dict) and data.get("published_at"):
+                    published_at = data.get("published_at")
+                free_text = " ".join(text_parts) if text_parts else normalized["raw_payload"]
+            except Exception:
+                free_text = normalized["raw_payload"]
 
         # 3. Embedding storage
         if not skip_embedding:
             try:
                 vector = _embedder.validate_embedding_vectors(_embedder.embed_texts([free_text]))[0]
-                store_embedding(payload["source_hash"], vector)
+                store_embedding(normalized["source_hash"], vector)
             except (_embedder.EmbedderUnavailableError, _embedder.InvalidEmbeddingError):
                 raise
             except Exception as exc:
@@ -204,7 +252,7 @@ def process_streaming_event(
 
         # 4. Extract and store graph entities via idempotent MERGE with source_type and PiT provenance
         store_graph_entities(
-            source_hash=payload["source_hash"],
+            source_hash=normalized["source_hash"],
             text=free_text,
             graph_data=graph_data,
             driver=graph_driver,

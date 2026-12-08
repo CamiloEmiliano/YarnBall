@@ -91,3 +91,46 @@ def test_stage_records_to_parquet(mock_universe_mgr, tmp_path: Path):
 
     out_file = ingestor.stage_records_to_parquet(records, batch_filename="test_news.parquet")
     assert out_file.exists()
+
+
+def test_ingest_staged_manifest_roundtrip(mock_universe_mgr, tmp_path: Path):
+    from datetime import datetime, timezone
+    from collectors.contracts.news import NewsEnvelope
+    from collectors.news import emit_news_staging_drop
+
+    valid_env = NewsEnvelope.build(
+        source_provider="Reuters",
+        published_at_utc=datetime(2024, 3, 15, 12, 0, 0, tzinfo=timezone.utc),
+        ingested_at_utc=datetime(2024, 3, 15, 12, 5, 0, tzinfo=timezone.utc),
+        headline="Apple Signs Long Term Foundry Agreement with TSMC",
+        body=(
+            "Apple announced today that it has expanded its strategic supply chain agreement with TSMC. "
+            "Under the multi-year deal, TSMC will supply leading-edge 3nm and 2nm semiconductor wafers. "
+            "CEO Tim Cook highlighted that this secures chip supplies for upcoming iPhone and Mac lineups. "
+            "Analysts view this as a major positive development for both technology leaders in Cupertino and Hsinchu."
+        ),
+        tickers=("AAPL",),
+        source_url="https://reuters.com/technology/apple-tsmc-deal-2024",
+    )
+    clickbait_env = NewsEnvelope.build(
+        source_provider="The Motley Fool",
+        published_at_utc=datetime(2024, 3, 15, 12, 10, 0, tzinfo=timezone.utc),
+        ingested_at_utc=datetime(2024, 3, 15, 12, 15, 0, tzinfo=timezone.utc),
+        headline="Why You Should Buy Apple Stock Now",
+        body="Apple is a great company with fantastic revenue and dividends. " * 10,
+        tickers=("AAPL",),
+    )
+
+    drop_root = tmp_path / "staging_drop" / "news"
+    manifest_path, _ = emit_news_staging_drop(
+        drop_root,
+        (valid_env, clickbait_env),
+        batch_id="hist-ingest-test",
+        created_at_utc=datetime(2024, 3, 15, 12, 20, 0, tzinfo=timezone.utc),
+    )
+
+    ingestor = HistoricalNewsIngestor(output_dir=tmp_path / "out", universe_mgr=mock_universe_mgr)
+    records = ingestor.ingest_staged_manifest(manifest_path)
+    assert len(records) == 1
+    assert records[0]["source_hash"] == valid_env.source_hash
+    assert records[0]["ticker_symbols"] == ["AAPL"]

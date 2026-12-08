@@ -156,6 +156,38 @@ class ScrapingWorkerTests(unittest.TestCase):
         result = process_scraping_message(msg, conn=mock_conn)
         self.assertFalse(result)
 
+    def test_fetch_and_extract_is_strictly_offline(self):
+        from ingestion.news import fetch_and_extract
+
+        text, meta = fetch_and_extract("https://example.com/no-network-in-zone-b")
+        self.assertIsNone(text)
+        self.assertEqual(meta, {})
+
+    def test_process_scraping_message_news_envelope_and_tamper_rejected(self):
+        from datetime import datetime, timezone
+        from collectors.contracts.news import NewsEnvelope
+
+        env = NewsEnvelope.build(
+            source_provider="finnhub",
+            published_at_utc=datetime(2026, 3, 15, 14, 0, 0, tzinfo=timezone.utc),
+            ingested_at_utc=datetime(2026, 3, 15, 14, 5, 0, tzinfo=timezone.utc),
+            headline="Taiwan foundry halts wafer line after power dip",
+            body="Brief power interruption paused lithography tools for four hours.",
+            tickers=("TSM", "NVDA"),
+            source_url="https://reuters.com/tech/foundry-power-dip",
+        )
+        mock_conn = MagicMock()
+        mock_cur = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+        mock_cur.fetchone.return_value = None  # domain allowed
+
+        payload = env.model_dump(mode="json")
+        self.assertTrue(process_scraping_message(payload, conn=mock_conn))
+
+        tampered = dict(payload)
+        tampered["headline"] = "Tampered headline"
+        self.assertFalse(process_scraping_message(tampered, conn=mock_conn))
+
 
 if __name__ == "__main__":
     unittest.main()

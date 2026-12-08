@@ -1,10 +1,12 @@
 """
-Multi-Source News Harvester & Historical Streamer.
+Zone B Offline Financial News Harvester & Diode Consumer (ADR-00053 Stage 5a-news-2).
 
 Provides:
-- `MultiSourceNewsHarvester`: Harvests live and recent ticker news via yfinance / Wire
-- `HistoricalNewsIngestor`: Multi-year (2018–2025) historical FNSPID / Form 8-K dataset streamer and Parquet stager
-- Full-text article scraping worker integration (`process_scraping_message`, `run_worker`)
+- `MultiSourceNewsHarvester`: Consumes SHA-256-verified `NewsEnvelope` staging drops offline
+- `HistoricalNewsIngestor`: Multi-year (2018-2025) historical FNSPID / Form 8-K diode consumer,
+  S&P 500 PiT filter, Parquet stager, and PostgreSQL queue loader
+- Offline message processing worker (`process_scraping_message`, `run_worker`) consuming
+  `NewsEnvelope` (`news.v1`) or inline-HTML Kafka messages with zero outbound HTTP
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import re
 import signal
 import sys
 import time
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Union
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -36,21 +38,19 @@ try:
 except ImportError:
     KafkaConsumer = None
 
-try:
-    import httpx
-except ImportError:
-    httpx = None  # type: ignore[assignment,no-redef]
-
-try:
-    import trafilatura
-except ImportError:
-    trafilatura = None  # type: ignore[assignment,no-redef]
-
 from knowledge_graph.db import pg_connection
 from knowledge_graph.entity_resolver import is_clickbait_article_source, is_generic_placeholder
 from universe import SP500UniverseManager
 from tools.init_db import _connect_db
 
+from .diode_reader import (
+    ManifestIntegrityError,
+    is_news_envelope_payload,
+    iter_staged_news_envelopes,
+    iter_zone_b_news_records,
+    materialize_zone_b_news,
+    parse_kafka_news_envelope,
+)
 from .parser import (
     compute_source_hash,
     extract_text_from_html,
@@ -66,79 +66,73 @@ logger = logging.getLogger("ingestion.news.harvester")
 
 DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "historical_news"
 
+_OUTBOUND_NEWS_PROHIBITED_MSG = (
+    "Outbound live news scraping and yfinance.Ticker.news calls are prohibited in Zone B (ADR-00053). "
+    "Collect news in Zone A via standalone `collectors.news` and consume SHA-256-verified drops "
+    "via `ingestion.news.diode_reader` or Kafka `financial_news_raw`."
+)
+
 
 class MultiSourceNewsHarvester:
-    """Harvests live & recent financial news across multiple uncapped providers."""
+    """Zone B offline news harvester consuming SHA-256-verified `NewsEnvelope` staging drops."""
 
-    def __init__(self, universe_mgr: Optional[SP500UniverseManager] = None):
+    def __init__(
+        self,
+        universe_mgr: Optional[SP500UniverseManager] = None,
+        staging_root: Optional[Union[str, Path]] = None,
+    ):
         self.universe_mgr = universe_mgr or SP500UniverseManager()
-        self.user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+        self.staging_root: Optional[Path] = Path(staging_root) if staging_root is not None else None
 
     def harvest_yfinance_news(self, ticker: str) -> List[Dict[str, Any]]:
-        """Harvest recent news items using yfinance API."""
-        clean_ticker = ticker.strip().upper()
+        """Explicitly forbidden in air-gapped Zone B (ADR-00053)."""
+        raise RuntimeError(f"harvest_yfinance_news({ticker!r}): {_OUTBOUND_NEWS_PROHIBITED_MSG}")
+
+    def harvest_staged_manifest(
+        self,
+        manifest_path: Union[str, Path],
+        *,
+        ticker: Optional[str] = None,
+        filter_clickbait: bool = True,
+        filter_paywall_or_stub: bool = False,
+        staging_root: Optional[Union[str, Path]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Consume verified `NewsEnvelope` records from a Zone A staging drop strictly offline."""
+        target_ticker = ticker.strip().upper() if ticker else None
+        root = staging_root if staging_root is not None else self.staging_root
         results: List[Dict[str, Any]] = []
-
-        try:
-            import yfinance as yf
-            t_obj = yf.Ticker(clean_ticker)
-            raw_news = getattr(t_obj, "news", []) or []
-
-            for item in raw_news:
-                if not isinstance(item, dict):
-                    continue
-
-                title = str(item.get("title") or "").strip()
-                pub_name = str(item.get("publisher") or "").strip()
-                link = str(item.get("link") or "").strip()
-                provider_publish_time = item.get("providerPublishTime")
-
-                # Filter clickbait/opinion sources
-                if is_clickbait_article_source(pub_name) or is_clickbait_article_source(title):
-                    continue
-
-                # Parse publication date
-                if provider_publish_time:
-                    try:
-                        pub_dt = datetime.fromtimestamp(int(provider_publish_time), tz=timezone.utc)
-                        pub_date_str = pub_dt.strftime("%Y-%m-%d")
-                    except Exception:
-                        pub_date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-                else:
-                    pub_date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-
-                sh = compute_source_hash(link) if link else hashlib.sha256(f"{clean_ticker}_{title}".encode("utf-8")).hexdigest()[:32]
-
-                # Extract related tickers
-                related_tickers = item.get("relatedTickers") or [clean_ticker]
-                valid_tickers = [t.strip().upper() for t in related_tickers if isinstance(t, str)]
-                if clean_ticker not in valid_tickers:
-                    valid_tickers.append(clean_ticker)
-
-                results.append({
-                    "source_hash": sh,
-                    "source_url": link or f"urn:yfinance:{sh}",
-                    "title": title,
-                    "raw_text": title,  # Title acts as headline text if full text scraping follows
-                    "published_at": pub_date_str,
-                    "ticker_symbols": valid_tickers,
-                    "provider": pub_name or "YFINANCE",
-                    "category": "financial_news",
-                    "status": "pending",
-                })
-        except Exception as exc:
-            logger.debug(f"yfinance news harvest failed for {clean_ticker}: {exc}")
-
+        for record in iter_zone_b_news_records(
+            manifest_path,
+            staging_root=root,
+            filter_clickbait=filter_clickbait,
+            filter_paywall_or_stub=filter_paywall_or_stub,
+        ):
+            if target_ticker and target_ticker not in record.active_tickers:
+                continue
+            results.append(record.to_queue_dict())
         return results
 
     def harvest_ticker_events(
         self,
         ticker: str,
         company_name: Optional[str] = None,
+        *,
+        manifest_path: Optional[Union[str, Path]] = None,
     ) -> List[Dict[str, Any]]:
-        """Harvest live news and event signals for an S&P 500 company."""
+        """Load staged Zone A news events for a ticker strictly offline."""
+        del company_name
         clean_ticker = ticker.strip().upper()
-        return self.harvest_yfinance_news(clean_ticker)
+        resolved_manifest: Optional[Path] = None
+        if manifest_path is not None:
+            resolved_manifest = Path(manifest_path)
+        elif self.staging_root is not None:
+            resolved_manifest = self.staging_root / "manifest.json"
+        if resolved_manifest is None:
+            raise RuntimeError(
+                f"harvest_ticker_events({clean_ticker!r}) requires a staged manifest_path or staging_root "
+                f"in Zone B (ADR-00053)."
+            )
+        return self.harvest_staged_manifest(resolved_manifest, ticker=clean_ticker)
 
     def sync_to_postgres_queue(self, records: List[Dict[str, Any]]) -> int:
         """Persist harvested live news records into PostgreSQL `financial_news_queue`."""
@@ -355,7 +349,7 @@ class HistoricalNewsIngestor:
                             "date": f_date,
                             "ticker": ticker,
                             "provider": "SEC_EDGAR_8K",
-                            "url": f"https://www.sec.gov/edgar/data/{ticker}/{ev.get('accession_number', '')}",
+                            "url": ev.get("source_url") or f"urn:sec-8k:{ticker}:{ev.get('accession_number', '')}",
                         }
                         processed = self.process_news_record(rec)
                         if processed:
@@ -365,34 +359,40 @@ class HistoricalNewsIngestor:
 
         return harvested_records
 
+    def ingest_staged_manifest(
+        self,
+        manifest_path: Union[str, Path],
+        *,
+        staging_root: Optional[Union[str, Path]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Stream a SHA-256-verified Zone A `staging_drop/news/` manifest through Zone B PiT filters."""
+        processed_records: List[Dict[str, Any]] = []
+        for envelope in iter_staged_news_envelopes(manifest_path, staging_root=staging_root):
+            harvester_rec = {
+                "title": envelope.headline,
+                "body": envelope.body,
+                "date": envelope.published_at_utc.date().isoformat(),
+                "published_at": envelope.published_at_utc.isoformat(),
+                "ticker_symbols": list(envelope.tickers),
+                "url": envelope.source_url or "",
+                "provider": envelope.source_provider,
+                "source_hash": envelope.source_hash,
+            }
+            processed = self.process_news_record(harvester_rec)
+            if processed is not None:
+                processed["source_hash"] = envelope.source_hash
+                processed_records.append(processed)
+        return processed_records
+
 
 def fetch_and_extract(url: str, raw_html: Optional[str] = None) -> Tuple[Optional[str], Dict[str, Any]]:
-    """Fetch URL and extract clean text and metadata."""
+    """Offline Zone B HTML/text extractor (zero outbound HTTP fetching; ADR-00053)."""
+    del url
     metadata: Dict[str, Any] = {}
-    html = raw_html
-
-    if not html:
-        if trafilatura is not None:
-            try:
-                html = trafilatura.fetch_url(url)
-            except Exception as exc:
-                logger.warning(f"Trafilatura fetch failed for {url}: {exc}")
-                html = None
-
-        if not html and httpx is not None:
-            try:
-                headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-                resp = httpx.get(url, headers=headers, timeout=10.0, follow_redirects=True)
-                if resp.status_code == 200:
-                    html = resp.text
-            except Exception as exc:
-                logger.warning(f"HTTPX fetch failed for {url}: {exc}")
-                html = None
-
-    if not html:
+    if not raw_html:
         return None, metadata
 
-    text = extract_text_from_html(html)
+    text = extract_text_from_html(raw_html)
     if is_paywall_or_stub(text):
         return None, metadata
 
@@ -471,7 +471,7 @@ def insert_extracted_article(
 
 
 def process_scraping_message(message_data: Dict[str, Any], conn=None) -> bool:
-    """Process a single raw news message through the scraping pipeline."""
+    """Process a single `NewsEnvelope` (`news.v1`) or inline-HTML message strictly offline."""
     raw = message_data.get("raw_payload") if "raw_payload" in message_data else message_data.get("payload")
     if raw is not None and isinstance(raw, str):
         try:
@@ -483,6 +483,48 @@ def process_scraping_message(message_data: Dict[str, Any], conn=None) -> bool:
     else:
         payload = message_data
 
+    # Fast path: canonical Zone A NewsEnvelope (`news.v1`)
+    if is_news_envelope_payload(payload):
+        try:
+            envelope = parse_kafka_news_envelope(payload)
+        except ManifestIntegrityError as exc:
+            logger.warning("Rejected invalid/tampered NewsEnvelope: %s", exc)
+            return False
+
+        source_url = envelope.source_url or f"urn:news:{envelope.source_provider}:{envelope.source_hash}"
+        domain = get_domain_from_url(envelope.source_url or "")
+        if domain and is_domain_blacklisted(domain, conn=conn):
+            return False
+
+        z_rec = materialize_zone_b_news(
+            envelope,
+            filter_clickbait=True,
+            filter_paywall_or_stub=False,
+        )
+        if z_rec is None:
+            return False
+
+        envelope_text = z_rec.cleaned_body or z_rec.envelope.headline
+        if not envelope_text:
+            if domain:
+                record_domain_failure(domain, failure_threshold=3, conn=conn)
+            return False
+
+        if domain:
+            record_domain_success(domain, conn=conn)
+
+        return insert_extracted_article(
+            extracted_text=envelope_text,
+            source_url=source_url,
+            source_hash=envelope.source_hash,
+            title=envelope.headline,
+            published_at=envelope.published_at_utc,
+            ticker_symbols=list(envelope.tickers),
+            provider=envelope.source_provider,
+            category="financial_news",
+            conn=conn,
+        )
+
     url = payload.get("url") or payload.get("source_url") or message_data.get("url")
     if not url:
         return False
@@ -493,6 +535,12 @@ def process_scraping_message(message_data: Dict[str, Any], conn=None) -> bool:
 
     raw_html = payload.get("raw_html") or message_data.get("raw_html")
     extracted_text, _ = fetch_and_extract(url, raw_html=raw_html)
+    if not extracted_text:
+        inline_text = payload.get("body") or payload.get("text") or payload.get("summary")
+        if isinstance(inline_text, str) and inline_text.strip():
+            cleaned = strip_publisher_boilerplates(inline_text.strip())
+            if not is_paywall_or_stub(cleaned):
+                extracted_text = cleaned
 
     if not extracted_text:
         record_domain_failure(domain, failure_threshold=3, conn=conn)

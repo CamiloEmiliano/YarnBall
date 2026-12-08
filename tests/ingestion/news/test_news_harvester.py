@@ -1,11 +1,15 @@
-# tests/test_news_harvester.py
+# tests/ingestion/news/test_news_harvester.py
 # -*- coding: utf-8 -*-
-"""Unit tests for ingestion/news/harvester.py."""
+"""Unit tests for Zone B offline MultiSourceNewsHarvester (ADR-00053 Stage 5a-news-2)."""
 
+from datetime import datetime, timezone
 from pathlib import Path
-import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
+import pytest
+
+from collectors.contracts.news import NewsEnvelope
+from collectors.news import emit_news_staging_drop
 from ingestion.news import MultiSourceNewsHarvester
 
 
@@ -16,55 +20,60 @@ def mock_universe_mgr():
     return mgr
 
 
-@patch("yfinance.Ticker")
-def test_harvest_yfinance_news(mock_yf_ticker, mock_universe_mgr):
-    # Mock yfinance Ticker news response
-    mock_ticker_instance = MagicMock()
-    mock_ticker_instance.news = [
-        {
-            "title": "NVIDIA Unveils Next-Gen Blackwell Architecture",
-            "publisher": "Reuters",
-            "link": "https://reuters.com/technology/nvidia-blackwell-2024",
-            "providerPublishTime": 1710500000,
-            "relatedTickers": ["NVDA", "TSM"],
-        },
-        {
-            "title": "1 Stock to Buy Right Now",
-            "publisher": "The Motley Fool", # Blacklisted
-            "link": "https://fool.com/buy-now",
-            "providerPublishTime": 1710500000,
-        },
-    ]
-    mock_yf_ticker.return_value = mock_ticker_instance
-
+def test_harvest_yfinance_news_is_forbidden_in_zone_b(mock_universe_mgr):
     harvester = MultiSourceNewsHarvester(universe_mgr=mock_universe_mgr)
-    results = harvester.harvest_yfinance_news("NVDA")
-
-    # Only Reuters article should survive; Motley Fool must be dropped
-    assert len(results) == 1
-    assert results[0]["title"] == "NVIDIA Unveils Next-Gen Blackwell Architecture"
-    assert results[0]["provider"] == "Reuters"
-    assert "NVDA" in results[0]["ticker_symbols"]
+    with pytest.raises(RuntimeError, match="Zone B"):
+        harvester.harvest_yfinance_news("NVDA")
+    with pytest.raises(RuntimeError, match="Zone B"):
+        harvester.harvest_ticker_events("NVDA")
 
 
-@patch("yfinance.Ticker")
-def test_harvest_ticker_events(mock_yf_ticker, mock_universe_mgr):
-    mock_ticker_instance = MagicMock()
-    mock_ticker_instance.news = [
-        {
-            "title": "Apple Signs Major Silicon Fabrication Expansion",
-            "publisher": "Bloomberg",
-            "link": "https://bloomberg.com/news/apple-silicon-expansion",
-            "providerPublishTime": 1710500000,
-            "relatedTickers": ["AAPL"],
-        }
-    ]
-    mock_yf_ticker.return_value = mock_ticker_instance
+def test_harvest_staged_manifest_filters_clickbait_and_by_ticker(mock_universe_mgr, tmp_path: Path):
+    nvda_env = NewsEnvelope.build(
+        source_provider="Reuters",
+        published_at_utc=datetime(2024, 3, 15, 12, 0, 0, tzinfo=timezone.utc),
+        ingested_at_utc=datetime(2024, 3, 15, 12, 5, 0, tzinfo=timezone.utc),
+        headline="NVIDIA Unveils Next-Gen Blackwell Architecture",
+        body="NVIDIA detailed Blackwell wafer packaging ramps with TSMC.",
+        tickers=("NVDA", "TSM"),
+        source_url="https://reuters.com/technology/nvidia-blackwell-2024",
+    )
+    clickbait_env = NewsEnvelope.build(
+        source_provider="The Motley Fool",
+        published_at_utc=datetime(2024, 3, 15, 12, 10, 0, tzinfo=timezone.utc),
+        ingested_at_utc=datetime(2024, 3, 15, 12, 15, 0, tzinfo=timezone.utc),
+        headline="1 Stock to Buy Right Now",
+        body="Motley Fool promotional blurb.",
+        tickers=("NVDA",),
+        source_url="https://fool.com/buy-now",
+    )
+    aapl_env = NewsEnvelope.build(
+        source_provider="Bloomberg",
+        published_at_utc=datetime(2024, 3, 15, 13, 0, 0, tzinfo=timezone.utc),
+        ingested_at_utc=datetime(2024, 3, 15, 13, 5, 0, tzinfo=timezone.utc),
+        headline="Apple Signs Major Silicon Fabrication Expansion",
+        body="Apple expanded multi-year wafer commitments.",
+        tickers=("AAPL",),
+        source_url="https://bloomberg.com/news/apple-silicon-expansion",
+    )
 
-    harvester = MultiSourceNewsHarvester(universe_mgr=mock_universe_mgr)
-    results = harvester.harvest_ticker_events("AAPL", "Apple Inc.")
+    staging_root = tmp_path / "staging_drop" / "news"
+    manifest_path, _ = emit_news_staging_drop(
+        staging_root,
+        (nvda_env, clickbait_env, aapl_env),
+        batch_id="news-harvester-test",
+        created_at_utc=datetime(2024, 3, 15, 13, 10, 0, tzinfo=timezone.utc),
+    )
 
-    assert len(results) == 1
-    assert "Silicon Fabrication" in results[0]["title"]
-    assert results[0]["provider"] == "Bloomberg"
-    assert results[0]["ticker_symbols"] == ["AAPL"]
+    harvester = MultiSourceNewsHarvester(universe_mgr=mock_universe_mgr, staging_root=staging_root)
+    nvda_results = harvester.harvest_staged_manifest(manifest_path, ticker="NVDA")
+    assert len(nvda_results) == 1
+    assert nvda_results[0]["title"] == "NVIDIA Unveils Next-Gen Blackwell Architecture"
+    assert nvda_results[0]["provider"] == "reuters"
+    assert "NVDA" in nvda_results[0]["ticker_symbols"]
+
+    aapl_results = harvester.harvest_ticker_events("AAPL", "Apple Inc.")
+    assert len(aapl_results) == 1
+    assert "Silicon Fabrication" in aapl_results[0]["title"]
+    assert aapl_results[0]["provider"] == "bloomberg"
+    assert aapl_results[0]["ticker_symbols"] == ["AAPL"]
