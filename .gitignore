@@ -11,8 +11,11 @@ data/*
 !data/golden_evaluation_set.json
 !data/README.md
 .env
+.env.*
 .env.swp
 *.swp
+staging_drop/
+models_cache/
 
 
 # Graphify codebase analysis artifacts

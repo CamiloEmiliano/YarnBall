@@ -21,7 +21,12 @@ from typing import Any, List, Optional, Protocol, Sequence, Tuple, runtime_check
 try:
     from dotenv import load_dotenv
 
-    load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env")
+    _repo_root = Path(__file__).resolve().parent.parent
+    for _env_name in (".env.core", ".env"):
+        _env_candidate = _repo_root / _env_name
+        if _env_candidate.is_file():
+            load_dotenv(dotenv_path=_env_candidate)
+            break
 except ImportError:
     pass
 
@@ -43,7 +48,7 @@ QWEN3_SEQ_CLS_RERANKER_MODEL: str = os.getenv("QWEN3_RERANKER_MODEL", "").strip(
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 _reranker_instance: Optional[RerankerPort] = None
-_reranker_cache_key: Optional[Tuple[str, str]] = None
+_reranker_cache_key: Optional[Tuple[str, str, bool]] = None
 
 
 class RerankerUnavailableError(RuntimeError):
@@ -77,6 +82,16 @@ def _is_reranker_mock_enabled(allow_mock: Optional[bool] = None) -> bool:
         return bool(allow_mock)
     env_flag = os.getenv("YARNBALL_RERANKER_MOCK", "").strip().lower()
     return env_flag in ("1", "true", "yes", "on")
+
+
+def is_hf_offline_enabled(local_files_only: Optional[bool] = None) -> bool:
+    """Return True when HuggingFace/Transformers offline air-gap mode is enforced (ADR-00053 Stage 5b-1)."""
+    if local_files_only is not None:
+        return bool(local_files_only)
+    for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+        if os.getenv(key, "").strip().lower() in ("1", "true", "yes", "on"):
+            return True
+    return False
 
 
 class DeterministicMockReranker:
@@ -127,29 +142,46 @@ class LocalCrossEncoderReranker:
         *,
         device: str = "cpu",
         max_length: int = 512,
+        local_files_only: Optional[bool] = None,
     ) -> None:
         self.model_name = model_name
         self.device = device
         self.max_length = int(max_length)
+        self.local_files_only = local_files_only
         self._model: Any = None
 
     def _load(self) -> Any:
         if self._model is not None:
             return self._model
+        offline_only = is_hf_offline_enabled(self.local_files_only)
         try:
             from sentence_transformers import CrossEncoder
 
-            logger.info("Loading local CrossEncoder reranker '%s' on device='%s'", self.model_name, self.device)
-            self._model = CrossEncoder(
+            logger.info(
+                "Loading local CrossEncoder reranker '%s' on device='%s' (local_files_only=%s)",
                 self.model_name,
-                device=self.device,
-                max_length=self.max_length,
+                self.device,
+                offline_only,
             )
+            if offline_only:
+                self._model = CrossEncoder(
+                    self.model_name,
+                    device=self.device,
+                    max_length=self.max_length,
+                    local_files_only=True,
+                )
+            else:
+                self._model = CrossEncoder(
+                    self.model_name,
+                    device=self.device,
+                    max_length=self.max_length,
+                )
             return self._model
         except Exception as exc:
             raise RerankerUnavailableError(
-                f"Failed to load local CrossEncoder reranker '{self.model_name}' (device={self.device}): {exc}. "
-                "Install `sentence-transformers` and download the model weights, or set "
+                f"Failed to load local CrossEncoder reranker '{self.model_name}' "
+                f"(device={self.device}, local_files_only={offline_only}): {exc}. "
+                "Install `sentence-transformers` and stage/cache the model weights locally, or set "
                 "`YARNBALL_RERANKER_MOCK=1` / `allow_mock=True` for offline mock evaluation."
             ) from exc
 
@@ -174,6 +206,7 @@ def get_reranker(
     *,
     allow_mock: Optional[bool] = None,
     device: str = "cpu",
+    local_files_only: Optional[bool] = None,
 ) -> RerankerPort:
     """Resolve and cache the configured second-stage reranker (fail-fast unless mock mode is opted in)."""
     global _reranker_instance, _reranker_cache_key
@@ -182,11 +215,16 @@ def get_reranker(
     if _is_reranker_mock_enabled(allow_mock):
         return DeterministicMockReranker(model_name=f"mock:{resolved_model}")
 
-    cache_key = (resolved_model, str(device).strip().lower() or "cpu")
+    offline_only = is_hf_offline_enabled(local_files_only)
+    cache_key = (resolved_model, str(device).strip().lower() or "cpu", offline_only)
     if _reranker_instance is not None and _reranker_cache_key == cache_key:
         return _reranker_instance
 
-    reranker = LocalCrossEncoderReranker(model_name=resolved_model, device=cache_key[1])
+    reranker = LocalCrossEncoderReranker(
+        model_name=resolved_model,
+        device=cache_key[1],
+        local_files_only=offline_only,
+    )
     _reranker_instance = reranker
     _reranker_cache_key = cache_key
     return reranker
@@ -200,5 +238,6 @@ __all__ = [
     "RerankerPort",
     "RerankerUnavailableError",
     "get_reranker",
+    "is_hf_offline_enabled",
     "reset_reranker_cache",
 ]

@@ -26,7 +26,12 @@ import urllib.request
 try:
     from dotenv import load_dotenv
 
-    load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env")
+    _repo_root = Path(__file__).resolve().parent.parent
+    for _env_name in (".env.core", ".env"):
+        _env_candidate = _repo_root / _env_name
+        if _env_candidate.is_file():
+            load_dotenv(dotenv_path=_env_candidate)
+            break
 except ImportError:
     pass
 
@@ -42,7 +47,7 @@ QUERY_INSTRUCTION_PREFIX = (
 )
 
 _model_instance: Any = None
-_model_cache_key: Optional[tuple[str, bool, Optional[int]]] = None
+_model_cache_key: Optional[tuple[str, bool, Optional[int], bool]] = None
 _mock_model_instance: Any = None
 _mock_model_dim: Optional[int] = None
 
@@ -95,6 +100,16 @@ def _is_mock_enabled(allow_mock: Optional[bool] = None) -> bool:
         return bool(allow_mock)
     env_flag = os.getenv("YARNBALL_EMBEDDER_MOCK", "").strip().lower()
     return env_flag in ("1", "true", "yes", "on")
+
+
+def is_hf_offline_enabled(local_files_only: Optional[bool] = None) -> bool:
+    """Return True when HuggingFace/Transformers offline air-gap mode is enforced (ADR-00053 Stage 5b-1)."""
+    if local_files_only is not None:
+        return bool(local_files_only)
+    for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+        if os.getenv(key, "").strip().lower() in ("1", "true", "yes", "on"):
+            return True
+    return False
 
 
 def _resolve_mrl_dim(mrl_dim: Optional[int] = None) -> Optional[int]:
@@ -317,6 +332,7 @@ def get_embedder_model(
     batch_gpu: bool = False,
     model_name: Optional[str] = None,
     mrl_dim: Optional[int] = None,
+    local_files_only: Optional[bool] = None,
 ) -> Any:
     """Lazily resolve and cache the configured embedder (Ollama Qwen3-Embedding or SentenceTransformer)."""
     global _model_instance, _model_cache_key, _mock_model_instance, _mock_model_dim
@@ -331,7 +347,8 @@ def get_embedder_model(
             _mock_model_dim = dim
         return _mock_model_instance
 
-    cache_key = (resolved_model, bool(batch_gpu), resolved_mrl)
+    offline_only = is_hf_offline_enabled(local_files_only)
+    cache_key = (resolved_model, bool(batch_gpu), resolved_mrl, offline_only)
     if _model_instance is not None and _model_cache_key == cache_key:
         return _model_instance
 
@@ -339,14 +356,22 @@ def get_embedder_model(
         try:
             from sentence_transformers import SentenceTransformer
 
-            logger.info("Loading SentenceTransformer embedding model: %s", resolved_model)
-            _model_instance = SentenceTransformer(resolved_model)
+            logger.info(
+                "Loading SentenceTransformer embedding model: %s (local_files_only=%s)",
+                resolved_model,
+                offline_only,
+            )
+            if offline_only:
+                _model_instance = SentenceTransformer(resolved_model, local_files_only=True)
+            else:
+                _model_instance = SentenceTransformer(resolved_model)
             _model_cache_key = cache_key
             return _model_instance
         except Exception as exc:
             raise EmbedderUnavailableError(
-                f"Failed to load SentenceTransformer model '{resolved_model}': {exc}. "
-                "Ensure `sentence-transformers` and model weights are installed, or explicitly set "
+                f"Failed to load SentenceTransformer model '{resolved_model}' "
+                f"(local_files_only={offline_only}): {exc}. "
+                "Ensure `sentence-transformers` and local model weights are staged/cached, or explicitly set "
                 "`allow_mock=True` / `YARNBALL_EMBEDDER_MOCK=1` for offline mock tests."
             ) from exc
 
