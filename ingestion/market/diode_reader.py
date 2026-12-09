@@ -347,9 +347,52 @@ def load_daily_ohlcv_series(
     return [best_by_date[d][1] for d in sorted(best_by_date.keys())]
 
 
+class StagedMarketDiodeClient:
+    """Offline Zone B market data reader replacing outbound market OHLCV clients."""
+
+    def __init__(
+        self,
+        *,
+        manifest_path: Optional[Union[str, Path]] = None,
+        staging_root: Optional[Union[str, Path]] = None,
+        benchmark_ticker: str = "SPY",
+        preferred_venues: Sequence[str] = DEFAULT_PREFERRED_DAILY_VENUES,
+    ) -> None:
+        self.manifest_path: Optional[Path] = Path(manifest_path) if manifest_path is not None else None
+        self.staging_root: Optional[Path] = Path(staging_root) if staging_root is not None else None
+        self.benchmark_ticker = benchmark_ticker.strip().upper() or "SPY"
+        self.preferred_venues: Tuple[str, ...] = tuple(preferred_venues)
+
+    def fetch_historical_ohlcv(
+        self,
+        ticker: str,
+        start_date: str,
+        end_date: str,
+    ) -> List[Dict[str, Any]]:
+        """Read daily OHLCV history strictly from the configured Zone B staged manifest."""
+        if self.manifest_path is None:
+            raise RuntimeError(
+                "Zone B StagedMarketDiodeClient requires an offline staged market manifest_path; "
+                "outbound yfinance fetching is prohibited in Zone B (ADR-00053)."
+            )
+        return load_daily_ohlcv_series(
+            self.manifest_path,
+            ticker,
+            start_date=start_date,
+            end_date=end_date,
+            staging_root=self.staging_root,
+            preferred_venues=self.preferred_venues,
+        )
+
+    def fetch_benchmark_ohlcv(self, start_date: str, end_date: str) -> List[Dict[str, Any]]:
+        """Read benchmark daily OHLCV history strictly from the configured staged manifest."""
+        return self.fetch_historical_ohlcv(self.benchmark_ticker, start_date, end_date)
+
+
 __all__ = [
     "DEFAULT_PREFERRED_DAILY_VENUES",
     "ManifestIntegrityError",
+    "StagedMarketDiodeClient",
     "ZoneBMarketBar",
     "is_market_bar_payload",
     "iter_staged_market_bars",

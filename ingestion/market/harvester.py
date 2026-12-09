@@ -9,24 +9,33 @@ Orchestrates:
 
 from __future__ import annotations
 
-import argparse
-from datetime import datetime, timedelta, timezone
-import json
 import logging
-import math
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Protocol, Sequence, Union
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from universe import SP500UniverseManager
-from .client import YahooFinanceClient
+from .diode_reader import DEFAULT_PREFERRED_DAILY_VENUES, StagedMarketDiodeClient
 from .parser import MarketMetricsCalculator
 
 logger = logging.getLogger("ingestion.market.harvester")
 
 DEFAULT_MARKET_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "market_context"
+
+
+class MarketDataClientProtocol(Protocol):
+    """Protocol implemented by Zone B staged market diode clients and test doubles."""
+
+    def fetch_historical_ohlcv(
+        self,
+        ticker: str,
+        start_date: str,
+        end_date: str,
+    ) -> List[Dict[str, Any]]: ...
+
+    def fetch_benchmark_ohlcv(self, start_date: str, end_date: str) -> List[Dict[str, Any]]: ...
 
 
 class MarketContextIntegrator:
@@ -36,13 +45,23 @@ class MarketContextIntegrator:
         self,
         output_dir: Optional[Path] = None,
         universe_mgr: Optional[SP500UniverseManager] = None,
-        client: Optional[YahooFinanceClient] = None,
+        client: Optional[MarketDataClientProtocol] = None,
         calculator: Optional[MarketMetricsCalculator] = None,
+        *,
+        market_manifest_path: Optional[Union[str, Path]] = None,
+        market_staging_root: Optional[Union[str, Path]] = None,
+        benchmark_ticker: str = "SPY",
+        preferred_venues: Sequence[str] = DEFAULT_PREFERRED_DAILY_VENUES,
     ):
         self.output_dir = Path(output_dir or DEFAULT_MARKET_DIR)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.universe_mgr = universe_mgr or SP500UniverseManager()
-        self.client = client or YahooFinanceClient()
+        self.client: MarketDataClientProtocol = client or StagedMarketDiodeClient(
+            manifest_path=market_manifest_path,
+            staging_root=market_staging_root,
+            benchmark_ticker=benchmark_ticker,
+            preferred_venues=preferred_venues,
+        )
         self.calculator = calculator or MarketMetricsCalculator()
 
     def fetch_historical_ohlcv(
@@ -51,8 +70,12 @@ class MarketContextIntegrator:
         start_date: str,
         end_date: str,
     ) -> List[Dict[str, Any]]:
-        """Fetch daily price history using client."""
+        """Read historical daily OHLCV prices strictly from Zone B staged diode manifests."""
         return self.client.fetch_historical_ohlcv(ticker, start_date, end_date)
+
+    def fetch_benchmark_ohlcv(self, start_date: str, end_date: str) -> List[Dict[str, Any]]:
+        """Read benchmark daily OHLCV prices strictly from Zone B staged diode manifests."""
+        return self.client.fetch_benchmark_ohlcv(start_date, end_date)
 
     def compute_event_window_metrics(
         self,

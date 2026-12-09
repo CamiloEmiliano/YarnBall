@@ -2,10 +2,12 @@
 # -*- coding: utf-8 -*-
 """Unit tests for ingestion/market/harvester.py and ingestion/transcripts/harvester.py."""
 
+from datetime import date, datetime, timezone
 from pathlib import Path
 import pytest
 from unittest.mock import MagicMock
 
+from collectors.market import RawDailyOhlcvRow, stage_yfinance_reference
 from ingestion.market import MarketContextIntegrator
 from ingestion.transcripts import EarningsTranscriptIngestor
 
@@ -88,3 +90,47 @@ def test_compute_event_window_metrics(mock_universe_mgr, tmp_path: Path):
     assert "window_truncated" in read_table.column_names
     assert "volatility_zscore" in read_table.column_names
     assert len(read_table) == 2
+
+
+def test_market_integrator_reads_offline_staged_diode_and_blocks_unconfigured_fetch(
+    mock_universe_mgr,
+    tmp_path: Path,
+):
+    unconfigured = MarketContextIntegrator(output_dir=tmp_path / "unconfigured", universe_mgr=mock_universe_mgr)
+    with pytest.raises(RuntimeError, match="Zone B"):
+        unconfigured.fetch_historical_ohlcv("NVDA", "2024-01-10", "2024-01-16")
+
+    ref_staging = tmp_path / "market_drop"
+    rows = [
+        RawDailyOhlcvRow("NVDA", date(2024, 1, 10), 100.0, 101.0, 99.0, 100.0, 10_000_000),
+        RawDailyOhlcvRow("NVDA", date(2024, 1, 11), 100.0, 103.0, 99.5, 102.0, 11_000_000),
+        RawDailyOhlcvRow("NVDA", date(2024, 1, 12), 102.0, 111.0, 101.5, 110.0, 25_000_000),
+        RawDailyOhlcvRow("NVDA", date(2024, 1, 15), 110.0, 113.0, 109.0, 112.0, 18_000_000),
+        RawDailyOhlcvRow("NVDA", date(2024, 1, 16), 112.0, 115.0, 111.0, 114.0, 16_000_000),
+        RawDailyOhlcvRow("SPY", date(2024, 1, 10), 500.0, 501.0, 499.0, 500.0, 40_000_000),
+        RawDailyOhlcvRow("SPY", date(2024, 1, 11), 500.0, 502.0, 499.5, 501.0, 41_000_000),
+        RawDailyOhlcvRow("SPY", date(2024, 1, 12), 501.0, 503.0, 500.0, 502.0, 42_000_000),
+        RawDailyOhlcvRow("SPY", date(2024, 1, 15), 502.0, 504.0, 501.0, 503.0, 43_000_000),
+        RawDailyOhlcvRow("SPY", date(2024, 1, 16), 503.0, 505.0, 502.0, 504.0, 44_000_000),
+    ]
+    ref_res = stage_yfinance_reference(
+        ref_staging,
+        symbols=("NVDA", "SPY"),
+        start_date=date(2024, 1, 10),
+        end_date=date(2024, 1, 16),
+        batch_id="ctx-test",
+        fetcher=lambda syms, s, e, adj: rows,
+        created_at_utc=datetime(2024, 1, 17, 1, 0, tzinfo=timezone.utc),
+    )
+
+    integrator = MarketContextIntegrator(
+        output_dir=tmp_path / "out",
+        universe_mgr=mock_universe_mgr,
+        market_manifest_path=ref_res.manifest_path,
+    )
+    nvda_prices = integrator.fetch_historical_ohlcv("NVDA", "2024-01-10", "2024-01-16")
+    spy_prices = integrator.fetch_benchmark_ohlcv("2024-01-10", "2024-01-16")
+    metrics = integrator.compute_event_window_metrics("NVDA", "2024-01-12", nvda_prices, spy_prices, window_days=2)
+    assert metrics["ticker"] == "NVDA"
+    assert metrics["car_abnormal_return_pct"] > 5.0
+    assert metrics["polarity_sentiment"] == "EXPANDING_BULLISH"

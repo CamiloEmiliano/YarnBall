@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 import sys
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 # Ensure project root is in path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -72,7 +72,7 @@ def generate_random_timestamps(n: int = 20, seed: int = 42) -> List[Dict[str, st
 AAPL_TIMESTAMPS = generate_random_timestamps(n=20, seed=42)
 
 
-def run_dry_run():
+def run_dry_run(market_manifest_path: Optional[Path] = None):
     staging_dir = PROJECT_ROOT / "data" / "dry_run_staging"
     sec_staging_dir = staging_dir / "sec"
     market_staging_dir = staging_dir / "market_context"
@@ -120,13 +120,27 @@ def run_dry_run():
     # -------------------------------------------------------------
     # 2. Market Context Computation for 20 Timestamps
     # -------------------------------------------------------------
-    print("\n[Step 2/4] Fetching Market Context & Computing CAR / Volatility Metrics...")
-    market_integrator = MarketContextIntegrator(output_dir=market_staging_dir)
-    
-    # Fetch historical daily prices for AAPL and SPY benchmark (2018-01-01 to 2025-08-01)
-    print("  Fetching daily OHLCV from yfinance for AAPL & SPY...")
-    aapl_prices = market_integrator.fetch_historical_ohlcv("AAPL", "2018-01-01", "2025-08-01")
-    spy_prices = market_integrator.fetch_historical_ohlcv("SPY", "2018-01-01", "2025-08-01")
+    print("\n[Step 2/4] Reading Staged Market Diode & Computing CAR / Volatility Metrics...")
+    default_market_manifest = staging_dir / "market" / "manifest.json"
+    resolved_market_manifest: Optional[Path] = market_manifest_path or (
+        default_market_manifest if default_market_manifest.is_file() else None
+    )
+    market_integrator = MarketContextIntegrator(
+        output_dir=market_staging_dir,
+        market_manifest_path=resolved_market_manifest,
+    )
+
+    # Read offline daily OHLCV bars for AAPL and SPY benchmark from Zone B staged diode
+    print("  Reading staged daily OHLCV from Zone B market diode for AAPL & SPY...")
+    try:
+        aapl_prices = market_integrator.fetch_historical_ohlcv("AAPL", "2018-01-01", "2025-08-01")
+        spy_prices = market_integrator.fetch_benchmark_ohlcv("2018-01-01", "2025-08-01")
+    except RuntimeError as e:
+        err = f"Market diode load skipped: {e}"
+        logger.warning(err)
+        errors.append(err)
+        aapl_prices = []
+        spy_prices = []
     print(f"  Retrieved {len(aapl_prices)} trading days for AAPL, {len(spy_prices)} for SPY.")
 
     market_records = []
