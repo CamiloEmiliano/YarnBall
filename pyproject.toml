@@ -37,7 +37,6 @@ ingestion = [
     "kafka-python>=2.0.2",
     "duckdb>=1.0.0",
     "beautifulsoup4>=4.12.0",
-    "yfinance>=0.2.40",
 ]
 explorer = [
     "fastapi>=0.110.0",

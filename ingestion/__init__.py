@@ -5,7 +5,7 @@ Provides tripartite (client -> parser -> harvester) ingestion engines across fou
 - `sec`: Regulatory filings (Form 10-K, 10-Q, 8-K, Exhibit 21) via SEC EDGAR
 - `news`: Live streaming news (Finnhub) & historical archives (FNSPID, Form 8-K releases)
 - `transcripts`: Corporate quarterly earnings call transcripts & Form 8-K Item 2.02
-- `market`: Historical daily OHLCV prices, CAR metrics, and volatility z-scores (Yahoo Finance)
+- `market`: Offline staged `market_bar.v1` Parquet bars, CAR metrics, and volatility z-scores
 """
 
 from typing import Callable, Dict
@@ -47,7 +47,10 @@ from .transcripts import (
 from .market import (
     MarketContextIntegrator,
     MarketMetricsCalculator,
-    YahooFinanceClient,
+    StagedMarketDiodeClient,
+    load_daily_ohlcv_series,
+    load_staged_market_bars,
+    parse_kafka_market_bar,
 )
 
 __all__ = [
@@ -73,7 +76,10 @@ __all__ = [
     "EarningsTranscriptParser",
     "TranscriptSourceClient",
     # Market
-    "YahooFinanceClient",
+    "StagedMarketDiodeClient",
+    "load_daily_ohlcv_series",
+    "load_staged_market_bars",
+    "parse_kafka_market_bar",
     "MarketMetricsCalculator",
     "MarketContextIntegrator",
 ]

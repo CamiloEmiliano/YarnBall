@@ -32,7 +32,7 @@ Static AST API reference for `universe/`, `ingestion/`, and `streaming/` (paired
 
 ::: ingestion.sec.harvester
 
-::: ingestion.market.client
+::: ingestion.market.diode_reader
 
 ::: ingestion.market.parser
 

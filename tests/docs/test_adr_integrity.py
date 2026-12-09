@@ -43,6 +43,9 @@ DECOMMISSIONED_ADR_LINKS: Dict[str, Tuple[str, ...]] = {
     "ADR-00034-single-bi-read-facade-and-pipeline-merge.md": (
         "retrieval/shock_propagation.py",
     ),
+    "ADR-00039-sp500-pit-stock-split-corporate-actions-.md": (
+        "ingestion/market/client.py",
+    ),
     "ADR-00041-ch1-pit-universe-and-statutory-ingestion.md": (
         "ingestion/news/client.py",
     ),
