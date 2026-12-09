@@ -1,16 +1,35 @@
 # ------------------------------------------------------------------------------
-# YarnBall Financial GraphRAG Deployable Topology (ADR-00036)
+# YarnBall Financial GraphRAG Air-Gapped Zone B Topology (ADR-00036, ADR-00053)
+# - `net_core` (`internal: true`): strictly air-gapped Zone B network with zero
+#   default gateway / zero outbound internet egress.
+# - `net_egress`: external ingress network attached ONLY to `kafka` (diode).
+# - Legacy `finnhub_scheduler` removed; Zone A public-ingress collectors run
+#   externally from standalone `collectors` using `.env.ingest`.
+# - All Zone B services load `.env.core` only, mount `staging_drop` and
+#   `models_cache` read-only (`:ro`), and enforce `HF_HUB_OFFLINE=1`.
 # - Memgraph runs purely in-memory (no persistent volume) and is hydrated
 #   deterministically from durable PostgreSQL `kg_nodes` / `kg_edges` on boot.
-# - Dead `scraper` (`ingest.scraping_worker`) service removed per ADR-00036 &
-#   data_sources policy.
+# - Opt-in air-gapped Ollama (`docker compose --profile airgap-ollama up`) runs
+#   strictly inside `net_core` without contending with host Ollama by default.
 # ------------------------------------------------------------------------------
+networks:
+  net_egress:
+    driver: bridge
+  net_core:
+    driver: bridge
+    internal: true
+
 services:
   memgraph:
     image: memgraph/memgraph-mage:latest
     container_name: memgraph
+    networks:
+      - net_core
     ports:
-      - "${MEMGRAPH_PORT:-7687}:7687"
+      - "127.0.0.1:${MEMGRAPH_PORT:-7687}:7687"
+    env_file:
+      - path: .env.core
+        required: false
     environment:
       - MEMGRAPH_ENABLE_UI=1
       - MEMGRAPH_USER=${MEMGRAPH_USER}
@@ -27,8 +46,10 @@ services:
   memgraph_lab:
     image: memgraph/lab:latest
     container_name: memgraph_lab
+    networks:
+      - net_core
     ports:
-      - "${MEMGRAPH_UI_PORT:-3000}:3000"
+      - "127.0.0.1:${MEMGRAPH_UI_PORT:-3000}:3000"
     environment:
       - QUICK_CONNECT_MG_HOST=memgraph
       - QUICK_CONNECT_MG_PORT=7687
@@ -41,9 +62,13 @@ services:
     image: pgvector/pgvector:pg16
     container_name: graphrag_pg
     restart: unless-stopped
+    networks:
+      - net_core
     ports:
-      - "${POSTGRES_HOST_PORT:-5432}:5432"
-    env_file: .env
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
+    env_file:
+      - path: .env.core
+        required: false
     environment:
       POSTGRES_USER: postgres
       POSTGRES_DB: financial_rag
@@ -55,12 +80,15 @@ services:
       timeout: 3s
       retries: 5
 
-  # Kafka service (KRaft mode, no Zookeeper)
+  # Kafka diode broker (KRaft mode, no Zookeeper) — ONLY dual-homed service
   kafka:
     image: confluentinc/cp-kafka:latest
     container_name: kafka
+    networks:
+      - net_egress
+      - net_core
     ports:
-      - "9092:9092"
+      - "127.0.0.1:9092:9092"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -89,7 +117,15 @@ services:
       dockerfile: Dockerfile
     image: graphrag_finance:latest
     container_name: graphrag_db_init
-    env_file: .env
+    networks:
+      - net_core
+    env_file:
+      - path: .env.core
+        required: false
+    environment:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
     depends_on:
       postgres:
         condition: service_healthy
@@ -104,7 +140,15 @@ services:
       dockerfile: Dockerfile
     image: graphrag_finance:latest
     container_name: graphrag_memgraph_hydrator
-    env_file: .env
+    networks:
+      - net_core
+    env_file:
+      - path: .env.core
+        required: false
+    environment:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
     depends_on:
       postgres:
         condition: service_healthy
@@ -116,30 +160,6 @@ services:
     restart: "no"
     mem_limit: 1g
 
-  # Scheduler service that periodically runs Finnhub live streaming ingestion via APScheduler
-  finnhub_scheduler:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: graphrag_finance:latest
-    container_name: graphrag_scheduler
-    restart: unless-stopped
-    env_file: .env
-    depends_on:
-      postgres:
-        condition: service_healthy
-      db_init:
-        condition: service_completed_successfully
-      kafka:
-        condition: service_healthy
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_HOST: ${POSTGRES_HOST}
-      POSTGRES_PORT: ${POSTGRES_PORT}
-      FINANCIAL_RAG_DB: ${FINANCIAL_RAG_DB}
-    command: ["python", "-m", "tools.scheduler"]
-
   # Kafka consumer persisting raw financial news & embeddings into PostgreSQL
   stream_consumer:
     build:
@@ -148,7 +168,18 @@ services:
     image: graphrag_finance:latest
     container_name: graphrag_stream_consumer
     restart: unless-stopped
-    env_file: .env
+    networks:
+      - net_core
+    env_file:
+      - path: .env.core
+        required: false
+    environment:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    volumes:
+      - ./staging_drop:/app/staging_drop:ro
+      - ./models_cache:/app/models_cache:ro
     depends_on:
       kafka:
         condition: service_healthy
@@ -166,7 +197,18 @@ services:
     image: graphrag_finance:latest
     container_name: graphrag_memgraph_consumer
     restart: unless-stopped
-    env_file: .env
+    networks:
+      - net_core
+    env_file:
+      - path: .env.core
+        required: false
+    environment:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    volumes:
+      - ./staging_drop:/app/staging_drop:ro
+      - ./models_cache:/app/models_cache:ro
     depends_on:
       kafka:
         condition: service_healthy
@@ -180,7 +222,7 @@ services:
         condition: service_completed_successfully
     command: ["python", "-m", "knowledge_graph.memgraph_consumer"]
 
-  # Consolidated BI Retrieval FastAPI service (ADR-00034 / ADR-00036)
+  # Consolidated BI Retrieval FastAPI service (ADR-00034 / ADR-00036 / ADR-00053)
   retriever:
     build:
       context: .
@@ -188,7 +230,18 @@ services:
     image: graphrag_retriever:latest
     container_name: graphrag_retriever
     restart: unless-stopped
-    env_file: .env
+    networks:
+      - net_core
+    env_file:
+      - path: .env.core
+        required: false
+    environment:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    volumes:
+      - ./staging_drop:/app/staging_drop:ro
+      - ./models_cache:/app/models_cache:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -197,7 +250,20 @@ services:
       memgraph_hydrator:
         condition: service_completed_successfully
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+
+  # Opt-in air-gapped Ollama runtime inside net_core (`docker compose --profile airgap-ollama up`)
+  ollama:
+    image: ollama/ollama:latest
+    container_name: graphrag_ollama
+    profiles:
+      - airgap-ollama
+    networks:
+      - net_core
+    volumes:
+      - ollama_models:/root/.ollama
+    restart: unless-stopped
 
 volumes:
   pgdata:
+  ollama_models:

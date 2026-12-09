@@ -377,20 +377,20 @@ flowchart TD
 
 #### 2. Docker Compose Topology ([`docker-compose.yml`](../../docker-compose.yml))
 
-**Table 0.6:** *Docker Compose Service Topology, Container Roles, and Port Bindings.*
+**Table 0.6:** *Docker Compose Service Topology, Air-Gap Network Zones (`net_core` internal vs. `kafka` diode), and Loopback Port Bindings.*
 
 | Service Name | Image / Dockerfile | Exposed Port | Lifecycle & Role |
 | :--- | :--- | :---: | :--- |
-| `postgres` | `pgvector/pgvector:pg16` | `5432` | Durable relational, `pgvector` HNSW, `tsvector` GIN, and `pg_trgm` source of truth (`pgdata` volume). |
-| `memgraph` | `memgraph/memgraph-mage:latest` | `7687` | Pure in-memory OpenCypher projection (no persistent volume; rebuilt from Postgres on startup). |
-| `memgraph_lab` | `memgraph/lab:latest` | `3000` | Visual Cypher inspection UI attached to `memgraph:7687`. |
-| `kafka` | `confluentinc/cp-kafka:latest` | `9092` | Single-node KRaft broker/controller transporting live ingestion events and `<topic>.dlt` dead letters. |
-| `db_init` | Root `Dockerfile` (`python -m tools.init_db`) | None | One-shot startup sidecar initializing all 16 PostgreSQL tables, extensions, and `embedding_schema_metadata`. |
-| `memgraph_hydrator` | Root `Dockerfile` (`python -m tools.hydrate_memgraph`) | None | One-shot startup sidecar replaying `kg_nodes` and `kg_edges` into Memgraph RAM after `db_init`. |
-| `finnhub_scheduler` | Root `Dockerfile` (`python -m tools.scheduler`) | None | APScheduler daemon polling live Finnhub feeds (`60 req/min` `TokenBucket`) into Kafka. |
-| `stream_consumer` | Root `Dockerfile` (`python -m streaming.consumer`) | None | Kafka consumer persisting deduplicated raw payloads and dense news embeddings into PostgreSQL. |
-| `memgraph_consumer` | Root `Dockerfile` (`python -m knowledge_graph.memgraph_consumer`) | None | Kafka consumer committing extracted assertions to Postgres `kg_nodes`/`kg_edges` before Memgraph RAM. |
-| `retriever` | [`retrieval/Dockerfile`](../../retrieval/Dockerfile) (`uvicorn retrieval.service:app`) | `8000` | Lightweight CPU container (no PyTorch wheel bloat) serving `/health`, `/ready`, `/search`, and `/report`. |
+| `postgres` | `pgvector/pgvector:pg16` | `127.0.0.1:5432` | Durable relational, `pgvector` HNSW, `tsvector` GIN, and `pg_trgm` source of truth (`pgdata` volume, `net_core`, `.env.core`). |
+| `memgraph` | `memgraph/memgraph-mage:latest` | `127.0.0.1:7687` | Pure in-memory OpenCypher projection (no persistent volume; rebuilt from Postgres on startup, `net_core`). |
+| `memgraph_lab` | `memgraph/lab:latest` | `127.0.0.1:3000` | Visual Cypher inspection UI attached to `memgraph:7687` (`net_core`). |
+| `kafka` | `confluentinc/cp-kafka:latest` | `127.0.0.1:9092` | Single-node KRaft diode broker dual-homed on `net_egress` + `net_core` transporting live ingestion envelopes and `<topic>.dlt` dead letters. |
+| `db_init` | Root `Dockerfile` (`python -m tools.init_db`) | None | One-shot startup sidecar initializing all 16 PostgreSQL tables, extensions, and `embedding_schema_metadata` (`net_core`, `.env.core`). |
+| `memgraph_hydrator` | Root `Dockerfile` (`python -m tools.hydrate_memgraph`) | None | One-shot startup sidecar replaying `kg_nodes` and `kg_edges` into Memgraph RAM after `db_init` (`net_core`, `.env.core`). |
+| `stream_consumer` | Root `Dockerfile` (`python -m streaming.consumer`) | None | Zone B Kafka consumer persisting deduplicated raw payloads and dense news embeddings into PostgreSQL (`net_core`, `.env.core`, `:ro` diode mounts, `HF_HUB_OFFLINE=1`). |
+| `memgraph_consumer` | Root `Dockerfile` (`python -m knowledge_graph.memgraph_consumer`) | None | Zone B Kafka consumer committing extracted assertions to Postgres `kg_nodes`/`kg_edges` before Memgraph RAM (`net_core`, `.env.core`, `:ro` diode mounts, `HF_HUB_OFFLINE=1`). |
+| `retriever` | [`retrieval/Dockerfile`](../../retrieval/Dockerfile) (`uvicorn retrieval.service:app`) | `127.0.0.1:8000` | Lightweight CPU container (no PyTorch wheel bloat) serving `/health`, `/ready`, `/search`, and `/report` (`net_core`, `.env.core`, `:ro` diode mounts, `HF_HUB_OFFLINE=1`). |
+| `ollama` *(opt-in)* | `ollama/ollama:latest` (`profiles: ["airgap-ollama"]`) | None | Optional air-gapped LLM/embedding server strictly inside `net_core` (`ollama_models` volume; omitted on default `docker compose up` to avoid host VRAM contention). |
 
 #### 3. Primary CLI Entry Points
 
